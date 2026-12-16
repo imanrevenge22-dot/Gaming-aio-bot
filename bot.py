@@ -29,9 +29,11 @@ from aiogram.types import (
 
 # ================= تنظیمات اولیه (قابل تغییر در Render یا همینجا) =================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "imanxbnd").strip().lstrip("@").lower()
 ADMIN_PANEL_CMD = "panel"
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
+ADMIN_CHAT_ID = None
+ADMIN_LOGIN_ATTEMPTS = {}
 
 # اختیاری: آیدی عددی یک کانال خصوصی (مثلاً -1001234567890) برای بکاپ خودکار دیتابیس در Render رایگان
 DB_CHANNEL_ID = os.getenv("DB_CHANNEL_ID", "").strip()
@@ -275,6 +277,7 @@ class States(StatesGroup):
     sub_caption = State()
     sub_confirm = State()
     # ورود به پنل ادمین
+    admin_username = State()
     admin_password = State()
     # تنظیمات متنی ادمین
     admin_set_sub_channel = State()
@@ -323,7 +326,7 @@ def register_user(user: types.User, ref_by: Optional[str] = None):
 
 
 async def check_channel_sub(user_id: int) -> bool:
-    if user_id == ADMIN_ID or not DB["settings"].get("force_sub", True):
+    if not DB["settings"].get("force_sub", True):
         return True
     ch = DB["settings"].get("sub_channel", "@emiroxg").strip()
     if not ch:
@@ -391,7 +394,7 @@ class SecurityMiddleware(BaseMiddleware):
         uid = str(user.id)
 
         # ادمین از همه محدودیت‌ها معاف است
-        if user.id == ADMIN_ID:
+        if (user.username or "").lower() == ADMIN_USERNAME:
             return await handler(event, data)
 
         # ۱. بررسی مسدودیت (Ban)
@@ -939,7 +942,7 @@ async def publish_submission(callback: types.CallbackQuery, state: FSMContext):
             ]
         )
         await bot.send_photo(
-            chat_id=ADMIN_ID,
+            chat_id=ADMIN_CHAT_ID,
             photo=data["photo_id"],
             caption=data["final_cap"],
             reply_markup=adm_kb,
@@ -998,7 +1001,7 @@ async def channel_vote_cb(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_pub:"))
 async def admin_approve_sub(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if (callback.from_user.username or "").lower() != ADMIN_USERNAME:
         return
     vote_key = callback.data.split(":", 1)[1]
     target_ch = DB["settings"].get("target_channel", "@emiroxg")
@@ -1016,7 +1019,7 @@ async def admin_approve_sub(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_rej")
 async def admin_reject_sub(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
+    if (callback.from_user.username or "").lower() != ADMIN_USERNAME:
         return
     await callback.message.delete()
     await callback.answer("حذف شد.")
@@ -1071,8 +1074,12 @@ async def send_support_msg(message: types.Message, state: FSMContext):
             [btn("✍️ پاسخ به این کاربر", callback_data=f"adm_reply:{u.id}", style="primary")]
         ]
     )
+    if not ADMIN_CHAT_ID:
+        await message.answer("⚠️ مدیریت هنوز وارد ربات نشده است. لطفاً بعداً دوباره تلاش کنید.")
+        await state.clear()
+        return
     await bot.send_message(
-        ADMIN_ID,
+        ADMIN_CHAT_ID,
         f"📩 <b>پیام پشتیبانی جدید:</b>\n"
         f"👤 نام: {html.escape(u.full_name)} (<code>{u.id}</code>)\n"
         f"🆔 @{u.username if u.username else 'ندارد'}\n\n"
@@ -1174,7 +1181,7 @@ async def daily_news_scheduler():
 
 
 # ================= استخراج آیدی ایموجی پرمیوم برای ادمین =================
-@dp.message(F.from_user.id == ADMIN_ID, F.entities)
+@dp.message(F.entities)
 async def inspect_premium_emoji(message: types.Message, state: FSMContext):
     if await state.get_state() is not None:
         return
@@ -1187,7 +1194,7 @@ async def inspect_premium_emoji(message: types.Message, state: FSMContext):
         await message.reply("✨ <b>آیدی ایموجی پرمیوم:</b>\n" + "\n".join(ids))
 
 
-# ================= پنل مدیریت اختصاصی /Imanxbnd با رمز iman2136 =================
+# ================= پنل مدیریت اختصاصی /panel با رمز iman2136 =================
 def admin_dashboard_text() -> str:
     s = DB["settings"]
     return (
@@ -1267,41 +1274,68 @@ def admin_dashboard_kb() -> InlineKeyboardMarkup:
 
 @dp.message(Command(ADMIN_PANEL_CMD))
 async def cmd_admin_entry(message: types.Message, state: FSMContext):
-    if message.from_user.id != ADMIN_ID:
+    global ADMIN_CHAT_ID
+    if (message.from_user.username or "").lower() != ADMIN_USERNAME:
+        await message.answer("⛔ دسترسی مجاز نیست.")
         return
+    ADMIN_CHAT_ID = message.chat.id
     await state.clear()
     if ADMIN_AUTHENTICATED:
         await message.answer(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
         return
-    await state.set_state(States.admin_password)
-    await message.answer("🔐 <b>ورود امن به پنل مدیریت</b>\n\nلطفاً رمز عبور پنل را وارد کنید:")
+    await state.set_state(States.admin_username)
+    await message.answer("🔐 <b>ورود به پنل مدیریت</b>\\n\\nلطفاً نام کاربری مدیریت را وارد کنید:")
 
 
-@dp.message(States.admin_password, F.text)
-async def verify_admin_password(message: types.Message, state: FSMContext):
-    global ADMIN_AUTHENTICATED
-    if message.from_user.id != ADMIN_ID:
+@dp.message(States.admin_username, F.text)
+async def verify_admin_username(message: types.Message, state: FSMContext):
+    if (message.from_user.username or "").lower() != ADMIN_USERNAME:
+        await state.clear()
         return
     try:
         await message.delete()
     except Exception:
         pass
+    if message.text.strip().lstrip("@").lower() == ADMIN_USERNAME:
+        await state.set_state(States.admin_password)
+        await message.answer("✅ نام کاربری تأیید شد. حالا رمز عبور را وارد کنید:")
+    else:
+        await state.clear()
+        await message.answer("❌ نام کاربری اشتباه است. دوباره /panel را بزنید.")
 
-    if message.text.strip() == ADMIN_PASSWORD:
+
+@dp.message(States.admin_password, F.text)
+async def verify_admin_password(message: types.Message, state: FSMContext):
+    global ADMIN_AUTHENTICATED, ADMIN_CHAT_ID
+    if (message.from_user.username or "").lower() != ADMIN_USERNAME:
+        await state.clear()
+        return
+    ADMIN_CHAT_ID = message.chat.id
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    attempts = ADMIN_LOGIN_ATTEMPTS.get(message.from_user.id, 0)
+    if attempts >= 5:
+        await state.clear()
+        await message.answer("⛔ تلاش‌های ورود بیش از حد بود. بعداً دوباره امتحان کنید.")
+        return
+    if message.text.strip() == ADMIN_PASSWORD and ADMIN_PASSWORD:
+        ADMIN_LOGIN_ATTEMPTS.pop(message.from_user.id, None)
         ADMIN_AUTHENTICATED = True
         await state.clear()
         await message.answer(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
     else:
+        ADMIN_LOGIN_ATTEMPTS[message.from_user.id] = attempts + 1
         await message.answer("❌ رمز عبور اشتباه است! دوباره تلاش کنید:")
 
 
-def is_admin_ready(user_id: int) -> bool:
-    return user_id == ADMIN_ID and ADMIN_AUTHENTICATED
-
+def is_admin_ready(username: str) -> bool:
+    return (username or "").lower() == ADMIN_USERNAME and ADMIN_AUTHENTICATED
 
 @dp.callback_query(F.data == "adm_home")
 async def adm_home_cb(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         await callback.answer("ابتدا با /Imanxbnd وارد شوید.", show_alert=True)
         return
     await state.clear()
@@ -1312,7 +1346,7 @@ async def adm_home_cb(callback: types.CallbackQuery, state: FSMContext):
 @dp.callback_query(F.data == "adm_lock")
 async def adm_lock_cb(callback: types.CallbackQuery, state: FSMContext):
     global ADMIN_AUTHENTICATED
-    if callback.from_user.id != ADMIN_ID:
+    if (callback.from_user.username or "").lower() != ADMIN_USERNAME:
         return
     ADMIN_AUTHENTICATED = False
     await state.clear()
@@ -1322,7 +1356,7 @@ async def adm_lock_cb(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("adm_tog:"))
 async def adm_toggle_setting(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     key = callback.data.split(":", 1)[1]
     DB["settings"][key] = not DB["settings"].get(key, False)
@@ -1333,7 +1367,7 @@ async def adm_toggle_setting(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_news_now")
 async def adm_trigger_news_now(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     await callback.answer("⏳ در حال دریافت و ترجمه خبر...", show_alert=False)
     res = await fetch_and_post_persian_news(force=True)
@@ -1342,7 +1376,7 @@ async def adm_trigger_news_now(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_ask:"))
 async def adm_ask_input(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     action = callback.data.split(":", 1)[1]
     mapping = {
@@ -1429,7 +1463,7 @@ async def run_broadcast(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("adm_reply:"))
 async def start_reply_user(callback: types.CallbackQuery, state: FSMContext):
-    if callback.from_user.id != ADMIN_ID:
+    if (callback.from_user.username or "").lower() != ADMIN_USERNAME:
         return
     target_uid = callback.data.split(":", 1)[1]
     await state.update_data(reply_uid=target_uid)
@@ -1455,7 +1489,7 @@ async def send_reply_to_user(message: types.Message, state: FSMContext):
 # ================= مدیریت خودروها و عکس مکان اسپاون در پنل ادمین =================
 @dp.callback_query(F.data == "adm_veh_menu")
 async def adm_veh_menu(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     rows = [[btn("➕ افزودن ماشین / موتور جدید", callback_data="adm_v_add", style="success")]]
     for vid, v in DB["vehicles"].items():
@@ -1470,7 +1504,7 @@ async def adm_veh_menu(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_v_del:"))
 async def adm_v_delete(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     vid = callback.data.split(":", 1)[1]
     DB["vehicles"].pop(vid, None)
@@ -1481,7 +1515,7 @@ async def adm_v_delete(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_v_add")
 async def adm_v_add_start(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     await state.set_state(States.admin_v_name)
     await callback.message.answer("1️⃣ نام ماشین یا موتور را بنویسید (مثلاً <code>Grotti Cheetah</code>):", reply_markup=cancel_kb())
@@ -1547,7 +1581,7 @@ async def adm_v_step_mapphoto(message: types.Message, state: FSMContext):
 # ================= مدیریت چیت‌ها در پنل ادمین =================
 @dp.callback_query(F.data == "adm_cheat_menu")
 async def adm_cheat_menu(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     rows = [[btn("➕ افزودن کد تقلب جدید", callback_data="adm_c_add", style="success")]]
     for c in DB["cheats"]:
@@ -1561,7 +1595,7 @@ async def adm_cheat_menu(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_c_del:"))
 async def adm_c_delete(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     cid = callback.data.split(":", 1)[1]
     DB["cheats"] = [c for c in DB["cheats"] if c["id"] != cid]
@@ -1572,7 +1606,7 @@ async def adm_c_delete(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_c_add")
 async def adm_c_add_start(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     await state.set_state(States.admin_c_platform)
     await callback.message.answer("پلتفرم را بنویسید (<code>PS5</code> یا <code>Xbox</code>):", reply_markup=cancel_kb())
@@ -1612,7 +1646,7 @@ async def adm_c_code(message: types.Message, state: FSMContext):
 # ================= مدیریت دکمه‌های آموزش در پنل ادمین =================
 @dp.callback_query(F.data == "adm_tut_menu")
 async def adm_tut_menu(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     rows = [[btn("➕ افزودن دکمه آموزش جدید", callback_data="adm_t_add", style="success")]]
     for t in DB["tutorials"]:
@@ -1627,7 +1661,7 @@ async def adm_tut_menu(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_t_del:"))
 async def adm_t_delete(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     tid = callback.data.split(":", 1)[1]
     DB["tutorials"] = [t for t in DB["tutorials"] if t["id"] != tid]
@@ -1638,7 +1672,7 @@ async def adm_t_delete(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_t_add")
 async def adm_t_add_start(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.id):
+    if not is_admin_ready(callback.from_user.username or ""):
         return
     await state.set_state(States.admin_t_title)
     await callback.message.answer("1️⃣ متن دکمه آموزش را بنویسید (مثلاً <code>🎬 آموزش کامل گاراژها</code>):", reply_markup=cancel_kb())
@@ -1702,8 +1736,8 @@ async def start_web_server():
 
 
 async def main():
-    if not BOT_TOKEN or ADMIN_ID <= 0 or not ADMIN_PASSWORD:
-        raise RuntimeError("Set BOT_TOKEN, ADMIN_ID and ADMIN_PASSWORD in the Render environment variables.")
+    if not BOT_TOKEN or not ADMIN_USERNAME or not ADMIN_PASSWORD:
+        raise RuntimeError("Set BOT_TOKEN, ADMIN_USERNAME and ADMIN_PASSWORD in the Render environment variables.")
     await restore_db_from_telegram()
     await start_web_server()
     asyncio.create_task(daily_news_scheduler())

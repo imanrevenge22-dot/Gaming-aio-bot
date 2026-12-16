@@ -162,6 +162,7 @@ DEFAULT_DB: Dict[str, Any] = {
     ],
     "votes": {},  # message_key: {"count": int, "voters": [user_id]}
     "posted_news_links": [],
+    "news_initialized_sources": [],
     "last_news_date": "",
 }
 
@@ -1184,7 +1185,7 @@ async def send_support_msg(message: types.Message, state: FSMContext):
     await state.clear()
 
 
-# ================= خبرنگار خودکار روزانه به زبان فارسی =================
+# ================= گردآورنده اخبار GTA VI و ترجمه فارسی =================
 ROCKSTAR_NEWS_QUERY = """
 query NewswireList($locale: String!, $page: Int!, $limit: Int) {
     posts(page: $page, locale: $locale, limit: $limit) {
@@ -1205,6 +1206,25 @@ query NewswirePost($id_hash: String!, $locale: String!) {
 }
 """
 
+# فیدهای RSS رسانه‌ها و وب‌سایت‌های رسمی پلتفرم‌ها.
+# خبرها فقط وقتی منتشر می‌شوند که عنوان یا توضیحشان به GTA VI اشاره کند.
+NEWS_RSS_SOURCES = [
+    {"id": "ign", "name": "IGN", "url": "https://www.ign.com/rss/v2/articles/feed", "official": False},
+    {"id": "gamespot", "name": "GameSpot", "url": "https://www.gamespot.com/feeds/news/", "official": False},
+    {"id": "gamesradar", "name": "GamesRadar+", "url": "https://www.gamesradar.com/feeds.xml", "official": False},
+    {"id": "eurogamer", "name": "Eurogamer", "url": "https://www.eurogamer.net/feed", "official": False},
+    {"id": "pcgamer", "name": "PC Gamer", "url": "https://www.pcgamer.com/feeds.xml", "official": False},
+    {"id": "vgc", "name": "VGC", "url": "https://www.videogameschronicle.com/feed/", "official": False},
+    {"id": "rockstarintel", "name": "RockstarINTEL", "url": "https://rockstarintel.com/feed/", "official": False},
+    {"id": "gtaboom", "name": "GTA BOOM", "url": "https://www.gtaboom.com/feed/", "official": False},
+    {"id": "playstation", "name": "PlayStation Blog", "url": "https://blog.playstation.com/feed/", "official": True},
+    {"id": "xbox", "name": "Xbox Wire", "url": "https://news.xbox.com/en-us/feed/", "official": True},
+]
+
+GTA_VI_PATTERN = __import__("re").compile(
+    r"\b(?:gta\s*vi|gta\s*6|grand theft auto\s*(?:vi|6))\b", __import__("re").IGNORECASE
+)
+
 
 async def rockstar_graphql(query: str, variables: Dict[str, Any]) -> Dict[str, Any]:
     async with aiohttp.ClientSession() as session:
@@ -1223,15 +1243,77 @@ async def rockstar_graphql(query: str, variables: Dict[str, Any]) -> Dict[str, A
     return payload["data"]
 
 
-async def translate_news_to_persian(title: str, summary: str) -> str:
+def rss_child_text(element: ET.Element, *names: str) -> str:
+    wanted = {name.casefold() for name in names}
+    for child in list(element):
+        local = child.tag.rsplit("}", 1)[-1].split(":")[-1].casefold()
+        if local in wanted:
+            if local == "link" and child.attrib.get("href"):
+                return str(child.attrib["href"]).strip()
+            return "".join(child.itertext()).strip()
+    return ""
+
+
+def clean_rss_text(value: str) -> str:
+    value = __import__("re").sub(r"<[^>]+>", " ", value or "")
+    value = html.unescape(value)
+    return " ".join(value.split())
+
+
+def is_gta_vi_text(*values: str) -> bool:
+    return bool(GTA_VI_PATTERN.search(" ".join(values or ())))
+
+
+async def fetch_rss_source(session: aiohttp.ClientSession, source: Dict[str, Any]) -> list[Dict[str, Any]]:
+    try:
+        async with session.get(
+            source["url"],
+            headers={"User-Agent": "Mozilla/5.0 EmiXVI-NewsBot/1.0 (+RSS reader)"},
+            timeout=aiohttp.ClientTimeout(total=18),
+        ) as response:
+            response.raise_for_status()
+            raw = await response.read()
+        root = ET.fromstring(raw)
+        entries = [node for node in root.iter() if node.tag.rsplit("}", 1)[-1].casefold() in {"item", "entry"}]
+        results = []
+        for entry in entries:
+            title = clean_rss_text(rss_child_text(entry, "title"))
+            link = rss_child_text(entry, "link")
+            summary = clean_rss_text(rss_child_text(entry, "description", "summary", "encoded", "content"))
+            if not title or not link or not is_gta_vi_text(title, summary):
+                continue
+            if link.startswith("/"):
+                from urllib.parse import urljoin
+                link = urljoin(source["url"], link)
+            results.append({
+                "source_id": source["id"],
+                "source_name": source["name"],
+                "official": bool(source.get("official")),
+                "title": title,
+                "summary": summary[:3500],
+                "url": link,
+            })
+        return results
+    except Exception as e:
+        print(f"RSS source {source['name']} warning: {e}")
+        return []
+
+
+async def translate_news_to_persian(
+    title: str, summary: str, source_name: str, official: bool
+) -> str:
     if not GEMINI_API_KEY:
         raise RuntimeError("کلید GEMINI_API_KEY در Environment رندر تنظیم نشده است.")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    source_type = "منبع رسمی" if official else "گزارش رسانه خبری"
     prompt = (
-        "خبر رسمی زیر از Rockstar Games درباره GTA VI را به فارسی روان و دقیق ترجمه و خلاصه کن. "
-        "فقط یک تیتر فارسی و ۲ تا ۳ خط توضیح بنویس. هیچ اطلاعاتی اضافه یا حدس نزن. "
-        "اگر متن توضیح خالی بود، فقط تیتر را طبیعی به فارسی ترجمه کن. خروجی فقط فارسی باشد.\n\n"
-        f"عنوان اصلی: {title}\nتوضیح رسمی: {summary}"
+        "متن زیر درباره GTA VI است. آن را به فارسی روان و دقیق ترجمه و خلاصه کن. "
+        "یک تیتر فارسی و ۲ تا ۳ خط توضیح بنویس. هیچ اطلاعاتی اضافه یا حدس نزن. "
+        "اگر متن توضیح خالی بود، فقط تیتر را طبیعی ترجمه کن. "
+        "شایعه یا ادعای تأییدنشده را قطعی جلوه نده و لحن متن اصلی را حفظ کن. "
+        "خروجی فقط فارسی باشد.\n\n"
+        f"نوع منبع: {source_type}\nنام منبع: {source_name}\n"
+        f"عنوان اصلی: {title}\nتوضیح: {summary}"
     )
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
     async with aiohttp.ClientSession() as session:
@@ -1248,90 +1330,144 @@ async def translate_news_to_persian(title: str, summary: str) -> str:
 
 def is_official_gta_vi_post(post: Dict[str, Any]) -> bool:
     tags = (post.get("primary_tags") or []) + (post.get("secondary_tags") or [])
-    tag_names = " ".join(str(tag.get("name", "")) for tag in tags).casefold()
-    title = str(post.get("title", "")).casefold()
-    if "grand theft auto vi" in tag_names or "gta vi" in tag_names:
-        return True
-    return "grand theft auto vi" in title or "gta vi" in title
+    tag_names = " ".join(str(tag.get("name", "")) for tag in tags)
+    title = str(post.get("title", ""))
+    return is_gta_vi_text(tag_names, title)
+
+
+async def collect_rockstar_news() -> list[Dict[str, Any]]:
+    data = await rockstar_graphql(
+        ROCKSTAR_NEWS_QUERY, {"locale": "en_us", "page": 1, "limit": 50}
+    )
+    posts = data.get("posts", {}).get("results") or []
+    results = []
+    for post in posts:
+        if not is_official_gta_vi_post(post) or not post.get("url") or not post.get("id"):
+            continue
+        link = str(post["url"])
+        if link.startswith("/"):
+            link = "https://www.rockstargames.com" + link
+        results.append({
+            "source_id": "rockstar",
+            "source_name": "Rockstar Newswire",
+            "official": True,
+            "title": str(post.get("title", "")),
+            "summary": "",
+            "url": link,
+            "rockstar_id": str(post["id"]),
+        })
+    return results
 
 
 async def fetch_and_post_persian_news(force: bool = False) -> str:
     news_ch = DB["settings"].get("news_channel", "@emiroxg").strip()
     if not news_ch:
         return "❌ کانال اخبار تنظیم نشده است."
+
+    collected: list[Dict[str, Any]] = []
+    source_errors = 0
     try:
-        data = await rockstar_graphql(
-            ROCKSTAR_NEWS_QUERY,
-            {"locale": "en_us", "page": 1, "limit": 50},
-        )
-        posts = data.get("posts", {}).get("results") or []
-        official_posts = [p for p in posts if is_official_gta_vi_post(p) and p.get("url") and p.get("id")]
-        if not official_posts:
-            return "ℹ️ فعلاً خبر رسمی جدیدی از GTA VI در Newswire پیدا نشد."
+        try:
+            collected.extend(await collect_rockstar_news())
+        except Exception as e:
+            source_errors += 1
+            print(f"Rockstar Newswire warning: {e}")
+
+        async with aiohttp.ClientSession() as session:
+            results = await asyncio.gather(
+                *(fetch_rss_source(session, source) for source in NEWS_RSS_SOURCES),
+                return_exceptions=True,
+            )
+        for result in results:
+            if isinstance(result, Exception):
+                source_errors += 1
+                print(f"RSS collection warning: {result}")
+            else:
+                collected.extend(result)
+
+        if not collected:
+            return "ℹ️ فعلاً خبر تازه‌ای درباره GTA VI در منابع بررسی‌شده پیدا نشد."
 
         posted = DB.setdefault("posted_news_links", [])
-        if not DB["settings"].get("news_initialized", False):
-            if not posted:
-                DB["posted_news_links"] = [f"https://www.rockstargames.com{p['url']}" for p in official_posts]
-            DB["settings"]["news_initialized"] = True
+        seen = set(posted)
+        initialized = DB.setdefault("news_initialized_sources", [])
+        first_time_sources = set()
+        candidates = []
+
+        # هر منبع در اولین بررسی فقط ثبت می‌شود تا خبرهای قدیمی یک‌جا منتشر نشوند.
+        by_source: Dict[str, list[Dict[str, Any]]] = {}
+        for item in collected:
+            by_source.setdefault(item["source_id"], []).append(item)
+
+        for source_id, items in by_source.items():
+            if source_id not in initialized and not force:
+                for item in items:
+                    if item["url"] not in seen:
+                        posted.append(item["url"])
+                        seen.add(item["url"])
+                first_time_sources.add(source_id)
+                continue
+            for item in items:
+                if item["url"] not in seen:
+                    candidates.append(item)
+
+        initialized.extend(x for x in first_time_sources if x not in initialized)
+        if first_time_sources:
             save_db()
-            return "✅ منبع رسمی Rockstar با موفقیت وصل شد. خبرهای قدیمی برای جلوگیری از ارسال انبوه ثبت شدند؛ از این به بعد خبرهای جدید خودکار منتشر می‌شوند."
 
-        known = set(posted)
-        new_posts = [p for p in official_posts if f"https://www.rockstargames.com{p['url']}" not in known]
-        if not new_posts:
-            return "✅ اتصال منبع رسمی برقرار است؛ خبر جدیدی برای انتشار وجود ندارد."
+        if not candidates:
+            if source_errors:
+                return f"⚠️ منبع‌ها بررسی شدند، اما {source_errors} منبع پاسخ نداد. منابع فعال ثبت شدند و خبر قدیمی ارسال نشد."
+            return "✅ منابع خبری بررسی شدند؛ خبر جدیدی برای انتشار وجود ندارد."
 
-        def post_date(post: Dict[str, Any]):
-            raw = str(post.get("created", ""))
-            for fmt in ("%m/%d/%y, %I:%M %p", "%m/%d/%y, %I:%M %p"):
-                try:
-                    return datetime.strptime(raw, fmt)
-                except ValueError:
-                    pass
-            return datetime.min
-
-        new_posts.sort(key=post_date)
+        # حداکثر ۱۲ خبر در هر نوبت؛ فیدها معمولاً جدیدترین موارد را اول برمی‌گردانند.
         sent = 0
-        for post in new_posts[:10]:
-            link = f"https://www.rockstargames.com{post['url']}"
-            detail = await rockstar_graphql(
-                ROCKSTAR_POST_QUERY,
-                {"id_hash": str(post["id"]), "locale": "en_us"},
-            )
-            article = detail.get("post") or {}
+        for item in candidates[:12]:
+            summary = item.get("summary", "")
+            if item.get("source_id") == "rockstar" and item.get("rockstar_id"):
+                try:
+                    detail = await rockstar_graphql(
+                        ROCKSTAR_POST_QUERY,
+                        {"id_hash": item["rockstar_id"], "locale": "en_us"},
+                    )
+                    summary = str((detail.get("post") or {}).get("subtitle", ""))
+                except Exception as e:
+                    print(f"Rockstar article detail warning: {e}")
+
             translated = await translate_news_to_persian(
-                str(post.get("title", "")),
-                str(article.get("subtitle", "")),
+                item["title"], summary, item["source_name"], bool(item.get("official"))
             )
+            label = "خبر رسمی" if item.get("official") else "گزارش رسانه"
             post_text = (
-                f"{pe('news', '📰')} <b>خبر رسمی GTA VI</b>\n"
+                f"{pe('news', '📰')} <b>{label} GTA VI</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
                 f"{html.escape(translated)}\n\n"
-                f"🔗 <a href=\"{html.escape(link, quote=True)}\">مشاهده خبر در سایت رسمی Rockstar</a>\n"
-                f"🎮 {html.escape(news_ch)}"
+                f"🗞 منبع: <b>{html.escape(item['source_name'])}</b>\n"
+                f"🔗 <a href=\"{html.escape(item['url'], quote=True)}\">مشاهده خبر اصلی</a>\n"
+                f"📢 {html.escape(news_ch)}"
             )
             await bot.send_message(
-                chat_id=news_ch,
-                text=post_text,
-                disable_web_page_preview=False,
+                chat_id=news_ch, text=post_text, disable_web_page_preview=False
             )
-            posted.append(link)
+            posted.append(item["url"])
+            seen.add(item["url"])
             sent += 1
             save_db()
-            await asyncio.sleep(1.1)
+            await asyncio.sleep(1.2)
 
-        if len(posted) > 300:
-            DB["posted_news_links"] = posted[-300:]
+        if len(posted) > 1000:
+            DB["posted_news_links"] = posted[-1000:]
             save_db()
-        return f"✅ تعداد {sent} خبر رسمی جدید به فارسی در کانال منتشر شد."
+        if source_errors:
+            return f"✅ {sent} خبر فارسی منتشر شد؛ {source_errors} منبع در این نوبت پاسخ نداد."
+        return f"✅ {sent} خبر فارسی GTA VI منتشر شد."
     except Exception as e:
-        print(f"Official GTA VI news error: {e}")
+        print(f"GTA VI multi-source news error: {e}")
         return f"❌ دریافت/ترجمه خبر ناموفق بود: {html.escape(str(e))}"
 
 
 async def daily_news_scheduler():
-    # هر ۱۵ دقیقه منبع رسمی Rockstar بررسی می‌شود؛ شناسه خبرها در دیتابیس ذخیره می‌شوند.
+    # هر ۱۵ دقیقه Rockstar و فیدهای خبری بررسی می‌شوند.
     while True:
         await asyncio.sleep(900)
         if not DB["settings"].get("auto_news", True):

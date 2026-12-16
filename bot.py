@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import time
+from urllib.parse import quote
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -664,24 +665,22 @@ async def show_vehicle_detail(callback: types.CallbackQuery):
         await callback.answer("❌ این وسیله یافت نشد.", show_alert=True)
         return
 
-    webapp = DB["settings"].get("webapp_url", WEBAPP_URL)
+    webapp = DB["settings"].get("webapp_url", WEBAPP_URL).rstrip("/")
+    map_url = f"{webapp}/map.html?vehicle_name={quote(v['name'])}"
+    if v.get("map_id"):
+        map_url = f"{webapp}/map.html?vehicle={quote(str(v['map_id']))}"
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 btn(
-                    text="📍 مکان ماشین (نمایش عکس لوکیشن)",
-                    callback_data=f"veh_loc:{vid}",
+                    text="📍 نمایش همین وسیله روی نقشه سایت",
+                    url=map_url,
                     style="success",
                     emoji_key="map",
                 )
             ],
             [
-                btn(
-                    text="🗺️ مشاهده روی نقشه تعاملی",
-                    web_app=WebAppInfo(url=f"{webapp}{v.get('query', '')}"),
-                    style="primary",
-                ),
-                btn(text="🔙 لیست ماشین‌ها", callback_data="browse_vehicles"),
+                btn(text="🔙 لیست وسایل", callback_data="browse_vehicles"),
             ],
         ]
     )

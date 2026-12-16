@@ -28,10 +28,10 @@ from aiogram.types import (
 )
 
 # ================= تنظیمات اولیه (قابل تغییر در Render یا همینجا) =================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "123456789"))
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 ADMIN_PANEL_CMD = "Imanxbnd"
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "iman2136")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 
 # اختیاری: آیدی عددی یک کانال خصوصی (مثلاً -1001234567890) برای بکاپ خودکار دیتابیس در Render رایگان
 DB_CHANNEL_ID = os.getenv("DB_CHANNEL_ID", "").strip()
@@ -1702,6 +1702,8 @@ async def start_web_server():
 
 
 async def main():
+    if not BOT_TOKEN or ADMIN_ID <= 0 or not ADMIN_PASSWORD:
+        raise RuntimeError("Set BOT_TOKEN, ADMIN_ID and ADMIN_PASSWORD in the Render environment variables.")
     await restore_db_from_telegram()
     await start_web_server()
     asyncio.create_task(daily_news_scheduler())

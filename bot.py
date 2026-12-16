@@ -614,116 +614,192 @@ async def cancel_op_cb(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-# ================= گالری کامل ماشین‌ها و نمایش عکس مکان اسپاون =================
-def vehicles_list_kb() -> InlineKeyboardMarkup:
-    rows = []
-    v_items = list(DB["vehicles"].items())
-    for i in range(0, len(v_items), 2):
-        row = []
-        for vid, vdata in v_items[i : i + 2]:
-            row.append(btn(text=f"🚘 {vdata['name']}", callback_data=f"veh:{vid}"))
-        rows.append(row)
-    rows.append(
-        [
-            btn(
-                text="🗺️ باز کردن کل نقشه در مینی‌اپ",
-                web_app=WebAppInfo(url=DB["settings"].get("webapp_url", WEBAPP_URL)),
-                style="primary",
-            )
+# ================= گالری کامل خودروها از دیتابیس سایت =================
+VEHICLE_DATA_URL = "https://raw.githubusercontent.com/imanrevenge22-dot/gaming-ai-studio/main/gta-vi-database/safe-map-data.json"
+VEHICLE_CACHE: list[dict[str, Any]] = []
+VEHICLE_CACHE_AT = 0.0
+VEHICLE_CACHE_TTL = 600
+VEHICLES_PER_PAGE = 10
+
+
+def vehicle_category(item: dict[str, Any]) -> str:
+    value = " ".join(str(item.get(k, "")) for k in ("name", "type", "description")).lower()
+    if any(word in value for word in (
+        "motorcycle", "motorbike", "scooter", "bike", "manchez", "avarus",
+        "daemon", "carbon rs", "bati", "faggio", "sanchez", "nagasaki",
+        "dirt bike", "dirtbike", "chopper", "موتور"
+    )):
+        return "moto"
+    if any(word in value for word in (
+        "boat", "dinghy", "jet ski", "seashark", "yacht", "tug", "marquis",
+        "watercraft", "helicopter", "plane", "aircraft", "volatus", "mammatus",
+        "maverick", "frogger", "buzzard", "hydra", "hangar", "قایق", "هواپیما"
+    )):
+        return "other"
+    return "car"
+
+
+async def get_site_vehicles(force: bool = False) -> list[dict[str, Any]]:
+    global VEHICLE_CACHE, VEHICLE_CACHE_AT
+    now = time.monotonic()
+    if VEHICLE_CACHE and not force and now - VEHICLE_CACHE_AT < VEHICLE_CACHE_TTL:
+        return VEHICLE_CACHE
+    timeout = aiohttp.ClientTimeout(total=18)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(VEHICLE_DATA_URL) as response:
+                response.raise_for_status()
+                payload = await response.json(content_type=None)
+        records = payload.get("locations", []) if isinstance(payload, dict) else []
+        if isinstance(payload, dict):
+            records = records or payload.get("places", [])
+        VEHICLE_CACHE = [
+            item for item in records
+            if isinstance(item, dict) and item.get("kind") == "vehicle" and item.get("id")
         ]
-    )
+        VEHICLE_CACHE.sort(key=lambda item: str(item.get("name", "")).casefold())
+        VEHICLE_CACHE_AT = now
+    except Exception:
+        if not VEHICLE_CACHE:
+            # اگر دیتابیس سایت موقتاً در دسترس نبود، فهرست محلی قدیمی همچنان قابل استفاده است.
+            VEHICLE_CACHE = [
+                {"id": key, "name": value.get("name", key), "type": value.get("category", ""),
+                 "description": value.get("location_text", ""), "kind": "vehicle"}
+                for key, value in DB.get("vehicles", {}).items()
+            ]
+    return VEHICLE_CACHE
+
+
+def vehicles_category_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [btn("🚘 ماشین‌ها", callback_data="vehpg:car:0"),
+         btn("🏍️ موتورها", callback_data="vehpg:moto:0")],
+        [btn("🚤 سایر وسایل", callback_data="vehpg:other:0"),
+         btn("🌐 همه وسایل", callback_data="vehpg:all:0")],
+        [btn("🗺️ باز کردن نقشه سایت", url=WEBAPP_URL.rstrip("/") + "/map.html")],
+    ])
+
+
+def vehicles_page_keyboard(items: list[dict[str, Any]], category: str, page: int, total_pages: int) -> InlineKeyboardMarkup:
+    rows = []
+    for item in items:
+        name = str(item.get("name") or "وسیله نقلیه بدون نام")
+        vid = str(item.get("id", ""))
+        icon = "🏍️" if vehicle_category(item) == "moto" else ("🚤" if vehicle_category(item) == "other" else "🚘")
+        rows.append([btn(f"{icon} {name[:48]}", callback_data=f"vehdb:{vid}")])
+    nav = []
+    if page > 0:
+        nav.append(btn("⬅️ قبلی", callback_data=f"vehpg:{category}:{page-1}"))
+    nav.append(btn(f"📄 {page+1}/{max(total_pages, 1)}", callback_data="veh_noop"))
+    if page + 1 < total_pages:
+        nav.append(btn("بعدی ➡️", callback_data=f"vehpg:{category}:{page+1}"))
+    rows.append(nav)
+    rows.append([btn("🔙 دسته‌بندی‌ها", callback_data="browse_vehicles")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def send_vehicle_page(message: types.Message, category: str, page: int):
+    all_items = await get_site_vehicles()
+    items = all_items if category == "all" else [x for x in all_items if vehicle_category(x) == category]
+    total_pages = max(1, (len(items) + VEHICLES_PER_PAGE - 1) // VEHICLES_PER_PAGE)
+    page = max(0, min(page, total_pages - 1))
+    current = items[page * VEHICLES_PER_PAGE:(page + 1) * VEHICLES_PER_PAGE]
+    labels = {"all": "همه وسایل", "car": "ماشین‌ها", "moto": "موتورها", "other": "سایر وسایل"}
+    text = (
+        f"🚘 <b>گالری {labels.get(category, 'وسایل نقلیه')} GTA VI</b>\n"
+        f"📦 تعداد در این دسته: <b>{len(items)}</b> از {len(all_items)} وسیله\n\n"
+        "برای دیدن مشخصات هر وسیله روی دکمه نام آن بزن؛ سپس می‌توانی همان مورد را روی نقشه باز کنی."
+    )
+    await message.answer(text, reply_markup=vehicles_page_keyboard(current, category, page, total_pages))
 
 
 @dp.callback_query(F.data == "browse_vehicles")
 @dp.message(F.text == "🚘 گالری ماشین‌ها و مکان‌ها")
 async def show_vehicles_menu(event: types.Message | types.CallbackQuery):
-    if not DB["vehicles"]:
-        text = "⚠️ هنوز خودرویی در لیست ثبت نشده است."
-        if isinstance(event, types.CallbackQuery):
-            await event.answer(text, show_alert=True)
-        else:
-            await event.answer(text)
-        return
-
+    items = await get_site_vehicles()
     text = (
-        f"{pe('car', '🚘')} <b>لیست کامل خودروها و موتورسیکلت‌های GTA VI</b>\n\n"
-        "روی نام هر وسیله بزنید تا <b>عکس کامل آن</b> و دکمه <b>📍 مکان ماشین (عکس لوکیشن روی نقشه)</b> نمایش داده شود:"
+        "🚘 <b>گالری خودروها و وسایل نقلیه GTA VI</b>\n\n"
+        f"📚 آرشیو سایت: <b>{len(items)}</b> وسیله نقلیه\n"
+        "دسته‌بندی موردنظرت را انتخاب کن. هر صفحه چند وسیله دارد و با زدن نام هرکدام، مشخصات و لینک نقشه همان وسیله نمایش داده می‌شود."
     )
     if isinstance(event, types.CallbackQuery):
-        await event.message.answer(text, reply_markup=vehicles_list_kb())
+        await event.message.answer(text, reply_markup=vehicles_category_keyboard())
         await event.answer()
     else:
-        await event.answer(text, reply_markup=vehicles_list_kb())
+        await event.answer(text, reply_markup=vehicles_category_keyboard())
 
 
-@dp.callback_query(F.data.startswith("veh:"))
-async def show_vehicle_detail(callback: types.CallbackQuery):
-    vid = callback.data.split(":", 1)[1]
-    v = DB["vehicles"].get(vid)
-    if not v:
-        await callback.answer("❌ این وسیله یافت نشد.", show_alert=True)
+@dp.callback_query(F.data.startswith("vehpg:"))
+async def show_vehicles_page(callback: types.CallbackQuery):
+    _, category, page_text = callback.data.split(":", 2)
+    if category not in {"all", "car", "moto", "other"}:
+        await callback.answer("دسته‌بندی نامعتبر است.", show_alert=True)
         return
-
-    webapp = DB["settings"].get("webapp_url", WEBAPP_URL).rstrip("/")
-    map_url = f"{webapp}/map.html?vehicle_name={quote(v['name'])}"
-    if v.get("map_id"):
-        map_url = f"{webapp}/map.html?vehicle={quote(str(v['map_id']))}"
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                btn(
-                    text="📍 نمایش همین وسیله روی نقشه سایت",
-                    url=map_url,
-                    style="success",
-                    emoji_key="map",
-                )
-            ],
-            [
-                btn(text="🔙 لیست وسایل", callback_data="browse_vehicles"),
-            ],
-        ]
-    )
-    caption = (
-        f"{pe('car', '🚘')} <b>{html.escape(v['name'])}</b>\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"🏷 <b>دسته‌بندی:</b> {html.escape(v.get('category', 'نامشخص'))}\n"
-        f"⚡ <b>حداکثر سرعت:</b> <code>{html.escape(v.get('speed', 'نامشخص'))}</code>\n"
-        f"📍 <b>منطقه اسپاون:</b> {html.escape(v.get('location_text', 'نامشخص'))}\n\n"
-        f"👇 برای دیدن عکس دقیق محل پیدا شدن روی نقشه، دکمه سبز رنگ زیر را بزنید:"
-    )
-    try:
-        await callback.message.answer_photo(
-            photo=v["car_photo"], caption=caption, reply_markup=kb
-        )
-    except Exception:
-        await callback.message.answer(caption, reply_markup=kb)
+    await send_vehicle_page(callback.message, category, int(page_text))
     await callback.answer()
 
 
-@dp.callback_query(F.data.startswith("veh_loc:"))
-async def show_vehicle_location_photo(callback: types.CallbackQuery):
+@dp.callback_query(F.data == "veh_noop")
+async def vehicle_page_noop(callback: types.CallbackQuery):
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("vehdb:"))
+async def show_site_vehicle_detail(callback: types.CallbackQuery):
     vid = callback.data.split(":", 1)[1]
-    v = DB["vehicles"].get(vid)
+    vehicles = await get_site_vehicles()
+    item = next((x for x in vehicles if str(x.get("id")) == vid), None)
+    if not item:
+        await callback.answer("این وسیله در دیتابیس پیدا نشد؛ گالری را دوباره باز کن.", show_alert=True)
+        return
+    name = str(item.get("name") or "وسیله نقلیه")
+    category = vehicle_category(item)
+    category_label = {"car": "ماشین", "moto": "موتور", "other": "سایر وسیله نقلیه"}[category]
+    description = str(item.get("description") or "توضیحات بیشتری در دیتابیس ثبت نشده است.")
+    region = str(item.get("region") or "ثبت نشده")
+    item_type = str(item.get("type") or "وسیله نقلیه")
+    x, y = item.get("x"), item.get("y")
+    webapp = DB.get("settings", {}).get("webapp_url", WEBAPP_URL).rstrip("/")
+    map_url = f"{webapp}/map.html?vehicle={quote(vid)}"
+    caption = (
+        f"🚘 <b>{html.escape(name)}</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"🏷 <b>دسته:</b> {category_label}\n"
+        f"🚗 <b>نوع:</b> {html.escape(item_type)}\n"
+        f"📍 <b>منطقه:</b> {html.escape(region)}\n"
+        f"📝 <b>توضیحات:</b> {html.escape(description[:700])}\n"
+        f"🧭 <b>مختصات:</b> {html.escape(str(x))} ، {html.escape(str(y))}\n"
+        f"🆔 <code>{html.escape(vid)}</code>\n\n"
+        "برای دیدن موقعیت همین وسیله، دکمه زیر را بزن."
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [btn("📍 نمایش همین وسیله روی نقشه", url=map_url, style="success")],
+        [btn("🔙 بازگشت به همه دسته‌ها", callback_data="browse_vehicles")],
+    ])
+    await callback.message.answer(caption, reply_markup=kb, disable_web_page_preview=True)
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("veh:"))
+async def show_legacy_vehicle_detail(callback: types.CallbackQuery):
+    vid = callback.data.split(":", 1)[1]
+    v = DB.get("vehicles", {}).get(vid)
     if not v:
         await callback.answer("❌ این وسیله یافت نشد.", show_alert=True)
         return
-
-    map_photo = v.get("map_photo") or v.get("car_photo")
+    webapp = DB.get("settings", {}).get("webapp_url", WEBAPP_URL).rstrip("/")
+    map_url = f"{webapp}/map.html?vehicle_name={quote(v['name'])}"
     caption = (
-        f"{pe('map', '📍')} <b>مکان دقیق اسپاون {html.escape(v['name'])}:</b>\n\n"
-        f"🗺 <b>آدرس:</b> {html.escape(v.get('location_text', ''))}\n"
-        f"💡 به علامت مشخص‌شده روی تصویر نقشه بالا بروید."
+        f"🚘 <b>{html.escape(v['name'])}</b>\n"
+        f"🏷 دسته‌بندی: {html.escape(v.get('category', 'نامشخص'))}\n"
+        f"📍 منطقه: {html.escape(v.get('location_text', 'نامشخص'))}"
     )
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [btn(text="🔙 بازگشت به لیست ماشین‌ها", callback_data="browse_vehicles")]
-        ]
-    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [btn("📍 نمایش روی نقشه سایت", url=map_url, style="success")],
+        [btn("🔙 بازگشت", callback_data="browse_vehicles")],
+    ])
     try:
-        await callback.message.answer_photo(
-            photo=map_photo, caption=caption, reply_markup=kb
-        )
+        await callback.message.answer_photo(v["car_photo"], caption=caption, reply_markup=kb)
     except Exception:
         await callback.message.answer(caption, reply_markup=kb)
     await callback.answer()

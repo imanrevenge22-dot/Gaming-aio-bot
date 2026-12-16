@@ -1186,7 +1186,7 @@ async def send_support_msg(message: types.Message, state: FSMContext):
 
 # ================= خبرنگار خودکار روزانه به زبان فارسی =================
 ROCKSTAR_NEWS_QUERY = """
-query NewswireList($locale: String!, $page: Int!, $limit: Int, $metaUrl: String!) {
+query NewswireList($locale: String!, $page: Int!, $limit: Int) {
     posts(page: $page, locale: $locale, limit: $limit) {
         results {
             id: id_hash
@@ -1262,7 +1262,7 @@ async def fetch_and_post_persian_news(force: bool = False) -> str:
     try:
         data = await rockstar_graphql(
             ROCKSTAR_NEWS_QUERY,
-            {"locale": "en_us", "page": 1, "limit": 50, "metaUrl": "/newswire"},
+            {"locale": "en_us", "page": 1, "limit": 50},
         )
         posts = data.get("posts", {}).get("results") or []
         official_posts = [p for p in posts if is_official_gta_vi_post(p) and p.get("url") and p.get("id")]

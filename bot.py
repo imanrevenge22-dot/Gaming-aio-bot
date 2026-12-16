@@ -30,7 +30,7 @@ from aiogram.types import (
 # ================= تنظیمات اولیه (قابل تغییر در Render یا همینجا) =================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-ADMIN_PANEL_CMD = "imanxbnd"
+ADMIN_PANEL_CMD = "panel"
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 
 # اختیاری: آیدی عددی یک کانال خصوصی (مثلاً -1001234567890) برای بکاپ خودکار دیتابیس در Render رایگان

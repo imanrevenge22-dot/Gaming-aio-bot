@@ -33,6 +33,7 @@ ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "imanxbnd").strip().lstrip("@").low
 ADMIN_PANEL_CMD = "panel"
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 ADMIN_CHAT_ID = None
+ADMIN_AUTH_USER_ID = None
 ADMIN_LOGIN_ATTEMPTS = {}
 
 # اختیاری: آیدی عددی یک کانال خصوصی (مثلاً -1001234567890) برای بکاپ خودکار دیتابیس در Render رایگان
@@ -1001,7 +1002,7 @@ async def channel_vote_cb(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_pub:"))
 async def admin_approve_sub(callback: types.CallbackQuery):
-    if (callback.from_user.username or "").lower() != ADMIN_USERNAME:
+    if not is_admin_ready(callback.from_user.id):
         return
     vote_key = callback.data.split(":", 1)[1]
     target_ch = DB["settings"].get("target_channel", "@emiroxg")
@@ -1274,24 +1275,15 @@ def admin_dashboard_kb() -> InlineKeyboardMarkup:
 
 @dp.message(Command(ADMIN_PANEL_CMD))
 async def cmd_admin_entry(message: types.Message, state: FSMContext):
-    global ADMIN_CHAT_ID
-    if (message.from_user.username or "").lower() != ADMIN_USERNAME:
-        await message.answer("⛔ دسترسی مجاز نیست.")
-        return
-    ADMIN_CHAT_ID = message.chat.id
     await state.clear()
-    if ADMIN_AUTHENTICATED:
+    if ADMIN_AUTHENTICATED and ADMIN_AUTH_USER_ID == message.from_user.id:
         await message.answer(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
         return
     await state.set_state(States.admin_username)
     await message.answer("🔐 <b>ورود به پنل مدیریت</b>\\n\\nلطفاً نام کاربری مدیریت را وارد کنید:")
 
-
 @dp.message(States.admin_username, F.text)
 async def verify_admin_username(message: types.Message, state: FSMContext):
-    if (message.from_user.username or "").lower() != ADMIN_USERNAME:
-        await state.clear()
-        return
     try:
         await message.delete()
     except Exception:
@@ -1303,14 +1295,9 @@ async def verify_admin_username(message: types.Message, state: FSMContext):
         await state.clear()
         await message.answer("❌ نام کاربری اشتباه است. دوباره /panel را بزنید.")
 
-
 @dp.message(States.admin_password, F.text)
 async def verify_admin_password(message: types.Message, state: FSMContext):
-    global ADMIN_AUTHENTICATED, ADMIN_CHAT_ID
-    if (message.from_user.username or "").lower() != ADMIN_USERNAME:
-        await state.clear()
-        return
-    ADMIN_CHAT_ID = message.chat.id
+    global ADMIN_AUTHENTICATED, ADMIN_AUTH_USER_ID, ADMIN_CHAT_ID
     try:
         await message.delete()
     except Exception:
@@ -1323,20 +1310,21 @@ async def verify_admin_password(message: types.Message, state: FSMContext):
     if message.text.strip() == ADMIN_PASSWORD and ADMIN_PASSWORD:
         ADMIN_LOGIN_ATTEMPTS.pop(message.from_user.id, None)
         ADMIN_AUTHENTICATED = True
+        ADMIN_AUTH_USER_ID = message.from_user.id
+        ADMIN_CHAT_ID = message.chat.id
         await state.clear()
         await message.answer(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
     else:
         ADMIN_LOGIN_ATTEMPTS[message.from_user.id] = attempts + 1
         await message.answer("❌ رمز عبور اشتباه است! دوباره تلاش کنید:")
 
-
-def is_admin_ready(username: str) -> bool:
-    return (username or "").lower() == ADMIN_USERNAME and ADMIN_AUTHENTICATED
+def is_admin_ready(user_id: int) -> bool:
+    return ADMIN_AUTHENTICATED and user_id == ADMIN_AUTH_USER_ID
 
 @dp.callback_query(F.data == "adm_home")
 async def adm_home_cb(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.username or ""):
-        await callback.answer("ابتدا با /Imanxbnd وارد شوید.", show_alert=True)
+    if not is_admin_ready(callback.from_user.id):
+        await callback.answer("ابتدا با /panel وارد شوید.", show_alert=True)
         return
     await state.clear()
     await callback.message.edit_text(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
@@ -1350,7 +1338,7 @@ async def adm_lock_cb(callback: types.CallbackQuery, state: FSMContext):
         return
     ADMIN_AUTHENTICATED = False
     await state.clear()
-    await callback.message.edit_text("🔒 پنل مدیریت قفل شد. برای ورود مجدد /Imanxbnd را بزنید.")
+    await callback.message.edit_text("🔒 پنل مدیریت قفل شد. برای ورود مجدد /panel را بزنید.")
     await callback.answer()
 
 

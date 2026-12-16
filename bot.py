@@ -1274,7 +1274,7 @@ async def daily_news_scheduler():
 
 
 # ================= استخراج آیدی ایموجی پرمیوم برای ادمین =================
-@dp.message(F.entities)
+@dp.message(F.entities, ~F.text.startswith("/"))
 async def inspect_premium_emoji(message: types.Message, state: FSMContext):
     if await state.get_state() is not None:
         return

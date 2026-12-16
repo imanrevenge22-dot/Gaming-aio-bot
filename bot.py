@@ -1219,6 +1219,7 @@ NEWS_RSS_SOURCES = [
     {"id": "gtaboom", "name": "GTA BOOM", "url": "https://www.gtaboom.com/feed/", "official": False},
     {"id": "playstation", "name": "PlayStation Blog", "url": "https://blog.playstation.com/feed/", "official": True},
     {"id": "xbox", "name": "Xbox Wire", "url": "https://news.xbox.com/en-us/feed/", "official": True},
+    {"id": "taketwo", "name": "Take-Two Interactive", "url": "https://ir.take2games.com/rss/news-releases.xml?items=15", "official": True},
 ]
 
 GTA_VI_PATTERN = __import__("re").compile(

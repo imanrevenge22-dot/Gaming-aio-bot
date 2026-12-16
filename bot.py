@@ -400,8 +400,14 @@ class SecurityMiddleware(BaseMiddleware):
             command = event.text.split(maxsplit=1)[0].split("@")[0]
             if command == "/panel":
                 return await handler(event, data)
-        if user.id in ADMIN_LOGIN_PENDING or user.id == ADMIN_AUTH_USER_ID:
+        if user.id == ADMIN_AUTH_USER_ID:
             return await handler(event, data)
+        if user.id in ADMIN_LOGIN_PENDING:
+            fsm_context = data.get("state")
+            current_state = await fsm_context.get_state() if fsm_context else None
+            if current_state in (States.admin_username.state, States.admin_password.state):
+                return await handler(event, data)
+            ADMIN_LOGIN_PENDING.discard(user.id)
 
         # حساب تلگرام تعیین‌شده برای مدیریت از محدودیت‌های عمومی معاف است
         if (user.username or "").lower() == ADMIN_USERNAME:
@@ -1204,7 +1210,7 @@ async def inspect_premium_emoji(message: types.Message, state: FSMContext):
         await message.reply("✨ <b>آیدی ایموجی پرمیوم:</b>\n" + "\n".join(ids))
 
 
-# ================= پنل مدیریت اختصاصی /panel با رمز iman2136 =================
+# ================= پنل مدیریت اختصاصی /panel =================
 def admin_dashboard_text() -> str:
     s = DB["settings"]
     return (

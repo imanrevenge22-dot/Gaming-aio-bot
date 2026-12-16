@@ -1386,14 +1386,20 @@ async def fetch_and_post_persian_news(force: bool = False) -> str:
             else:
                 collected.extend(result)
 
-        if not collected:
-            return "ℹ️ فعلاً خبر تازه‌ای درباره GTA VI در منابع بررسی‌شده پیدا نشد."
-
         posted = DB.setdefault("posted_news_links", [])
         seen = set(posted)
         initialized = DB.setdefault("news_initialized_sources", [])
         first_time_sources = set()
         candidates = []
+        all_source_ids = ["rockstar"] + [source["id"] for source in NEWS_RSS_SOURCES]
+
+        if not collected:
+            if not force:
+                newly_initialized = [x for x in all_source_ids if x not in initialized]
+                if newly_initialized:
+                    initialized.extend(newly_initialized)
+                    save_db()
+            return "ℹ️ فعلاً خبر تازه‌ای درباره GTA VI در منابع بررسی‌شده پیدا نشد."
 
         # هر منبع در اولین بررسی فقط ثبت می‌شود تا خبرهای قدیمی یک‌جا منتشر نشوند.
         by_source: Dict[str, list[Dict[str, Any]]] = {}
@@ -1412,11 +1418,12 @@ async def fetch_and_post_persian_news(force: bool = False) -> str:
                 if item["url"] not in seen:
                     candidates.append(item)
 
+        newly_initialized = []
         if not force:
             # تمام منابع در اولین اجرای موفق ثبت شوند؛ حتی اگر فعلاً خبر GTA VI نداشته باشند.
-            all_source_ids = ["rockstar"] + [source["id"] for source in NEWS_RSS_SOURCES]
-            initialized.extend(x for x in all_source_ids if x not in initialized)
-        if first_time_sources or (not force and initialized):
+            newly_initialized = [x for x in all_source_ids if x not in initialized]
+            initialized.extend(newly_initialized)
+        if first_time_sources or newly_initialized:
             save_db()
 
         if not candidates:

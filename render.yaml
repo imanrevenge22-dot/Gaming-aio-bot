@@ -3,6 +3,7 @@ services:
     name: gaming-aio-bot
     runtime: python
     plan: free
+    autoDeployTrigger: checksPass
     buildCommand: pip install -r requirements.txt
     startCommand: python bot.py
     healthCheckPath: /
@@ -10,7 +11,7 @@ services:
       - key: BOT_TOKEN
         sync: false
       - key: ADMIN_USERNAME
-        value: imanxbnd
+        value: emixadmin
       - key: ADMIN_PASSWORD
         sync: false
       - key: GEMINI_API_KEY

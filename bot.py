@@ -2,6 +2,8 @@ import asyncio
 import html
 import json
 import os
+import secrets
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -29,7 +31,7 @@ from aiogram.types import (
 
 # ================= تنظیمات اولیه (قابل تغییر در Render یا همینجا) =================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "imanxbnd").strip().lstrip("@").lower()
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "emixadmin").strip().lstrip("@").lower()
 ADMIN_PANEL_CMD = "panel"
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 ADMIN_CHAT_ID = None
@@ -1322,28 +1324,37 @@ async def verify_admin_password(message: types.Message, state: FSMContext):
         await message.delete()
     except Exception:
         pass
-    attempts = ADMIN_LOGIN_ATTEMPTS.get(message.from_user.id, 0)
-    if attempts >= 5:
-        ADMIN_LOGIN_PENDING.discard(message.from_user.id)
+    uid = message.from_user.id
+    attempt_data = ADMIN_LOGIN_ATTEMPTS.get(uid, {"count": 0, "locked_until": 0})
+    locked_until = float(attempt_data.get("locked_until", 0))
+    if locked_until > time.time():
+        remaining = max(1, int((locked_until - time.time()) / 60) + 1)
+        ADMIN_LOGIN_PENDING.discard(uid)
         await state.clear()
-        await message.answer("⛔ تلاش‌های ورود بیش از حد بود. بعداً دوباره /panel را بزنید.")
+        await message.answer(f"⛔ ورود موقتاً قفل شده است. {remaining} دقیقه دیگر دوباره تلاش کنید.")
         return
-    if message.text.strip() == ADMIN_PASSWORD and ADMIN_PASSWORD:
-        ADMIN_LOGIN_ATTEMPTS.pop(message.from_user.id, None)
-        ADMIN_LOGIN_PENDING.discard(message.from_user.id)
+
+    password_ok = bool(ADMIN_PASSWORD) and secrets.compare_digest(
+        message.text.strip(), ADMIN_PASSWORD
+    )
+    if password_ok:
+        ADMIN_LOGIN_ATTEMPTS.pop(uid, None)
+        ADMIN_LOGIN_PENDING.discard(uid)
         ADMIN_AUTHENTICATED = True
-        ADMIN_AUTH_USER_ID = message.from_user.id
+        ADMIN_AUTH_USER_ID = uid
         ADMIN_CHAT_ID = message.chat.id
         await state.clear()
         await message.answer(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
     else:
-        ADMIN_LOGIN_ATTEMPTS[message.from_user.id] = attempts + 1
-        if ADMIN_LOGIN_ATTEMPTS[message.from_user.id] >= 5:
-            ADMIN_LOGIN_PENDING.discard(message.from_user.id)
+        count = int(attempt_data.get("count", 0)) + 1
+        if count >= 5:
+            ADMIN_LOGIN_ATTEMPTS[uid] = {"count": 0, "locked_until": time.time() + 900}
+            ADMIN_LOGIN_PENDING.discard(uid)
             await state.clear()
-            await message.answer("⛔ تلاش‌های ورود بیش از حد بود. برای شروع دوباره /panel را بزنید.")
+            await message.answer("⛔ پنج تلاش ناموفق ثبت شد. ورود برای ۱۵ دقیقه قفل شد.")
         else:
-            await message.answer("❌ رمز عبور اشتباه است! دوباره تلاش کنید:")
+            ADMIN_LOGIN_ATTEMPTS[uid] = {"count": count, "locked_until": 0}
+            await message.answer(f"❌ رمز اشتباه است. {5 - count} تلاش باقی مانده:")
 
 def is_admin_ready(user_id: int) -> bool:
     return ADMIN_AUTHENTICATED and user_id == ADMIN_AUTH_USER_ID

@@ -1,0 +1,1714 @@
+import asyncio
+import html
+import json
+import os
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Dict, Optional
+
+import aiohttp
+from aiohttp import web
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, types
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    BufferedInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    TelegramObject,
+    WebAppInfo,
+)
+
+# ================= تنظیمات اولیه (قابل تغییر در Render یا همینجا) =================
+BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "123456789"))
+ADMIN_PANEL_CMD = "Imanxbnd"
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "iman2136")
+
+# اختیاری: آیدی عددی یک کانال خصوصی (مثلاً -1001234567890) برای بکاپ خودکار دیتابیس در Render رایگان
+DB_CHANNEL_ID = os.getenv("DB_CHANNEL_ID", "").strip()
+
+# اختیاری: کلید رایگان Google AI Studio برای ترجمه هوشمند و روان اخبار به فارسی
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+
+WEBAPP_URL = os.getenv(
+    "WEBAPP_URL", "https://imanrevenge22-dot.github.io/gaming-ai-studio/gta-vi-database/"
+)
+DB_FILE = "emix_db.json"
+
+# آیدی ایموجی‌های پرمیوم (با فرستادن ایموجی پرمیوم به ربات، آیدی آن را بگیرید)
+PREMIUM_EMOJIS = {
+    "fire": "",
+    "car": "",
+    "map": "",
+    "star": "",
+    "check": "",
+    "lock": "",
+    "camera": "",
+    "news": "",
+}
+# ==============================================================================
+
+bot = Bot(
+    token=BOT_TOKEN,
+    default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+)
+dp = Dispatcher()
+
+DEFAULT_DB: Dict[str, Any] = {
+    "settings": {
+        "force_sub": True,
+        "sub_channel": "@emiroxg",
+        "force_phone": False,
+        "target_channel": "@emiroxg",
+        "news_channel": "@emiroxg",
+        "require_approval": False,
+        "maintenance": False,
+        "auto_news": True,
+        "news_hour_utc": 14,
+        "rss_url": "https://www.rockstargames.com/newswire.rss",
+        "online_countdown_text": "⏳ بخش آنلاین GTA VI و نسخه PC به‌زودی منتشر می‌شوند! اخبار لحظه‌ای در کانال قرار می‌گیرد.",
+        "webapp_url": WEBAPP_URL,
+    },
+    "users": {},  # str(user_id): {"name": str, "phone": str, "banned": bool, "refs": int, "referred_by": str}
+    "vehicles": {
+        "vitello": {
+            "name": "Pegassi Vitello",
+            "category": "سوپراسپرت",
+            "speed": "345 km/h",
+            "location_text": "وایس سیتی - بلوار اوشن درایو (روبه‌روی هتل کازینو)",
+            "car_photo": "https://images.unsplash.com/photo-1544636331-e26879cd4d9b?w=900",
+            "map_photo": "https://images.unsplash.com/photo-1524661135-423995f22d0b?w=900",
+            "query": "?vehicle=vitello",
+        },
+        "sfb1000": {
+            "name": "Nagasaki SFB 1000",
+            "category": "موتورسیکلت مسابقه‌ای",
+            "speed": "318 km/h",
+            "location_text": "بندر گلهورن - اسکله شمالی",
+            "car_photo": "https://images.unsplash.com/photo-1558981806-ec527fa84c39?w=900",
+            "map_photo": "https://images.unsplash.com/photo-1569336415962-a4bd9f69cd83?w=900",
+            "query": "?vehicle=sfb1000",
+        },
+        "tulip": {
+            "name": "Declasse '72 Tulip",
+            "category": "ماسل کلاسیک",
+            "speed": "255 km/h",
+            "location_text": "لئونیدا کیز - جاده ساحلی",
+            "car_photo": "https://images.unsplash.com/photo-1552519507-da3b142c6e3d?w=900",
+            "map_photo": "https://images.unsplash.com/photo-1524661135-423995f22d0b?w=900",
+            "query": "?vehicle=tulip",
+        },
+        "sanchez": {
+            "name": "Maibatsu Sanchez",
+            "category": "موتور کراس / آفرود",
+            "speed": "215 km/h",
+            "location_text": "کوهستان کالاگا - مسیر خاکی قله",
+            "car_photo": "https://images.unsplash.com/photo-1568772585407-9361f9bf3a87?w=900",
+            "map_photo": "https://images.unsplash.com/photo-1569336415962-a4bd9f69cd83?w=900",
+            "query": "?vehicle=sanchez",
+        },
+    },
+    "cheats": [
+        {
+            "id": "c1",
+            "platform": "PS5",
+            "title": "کاهش سطح تعقیب پلیس",
+            "code": "R1, R1, Circle, R2, Right, Left, Right, Left",
+        },
+        {
+            "id": "c2",
+            "platform": "PS5",
+            "title": "پر شدن جان و جلیقه ضدگلوله",
+            "code": "Circle, L1, Triangle, R2, X, Square, Circle, Right",
+        },
+        {
+            "id": "c3",
+            "platform": "Xbox",
+            "title": "کاهش سطح تعقیب پلیس",
+            "code": "RB, RB, B, RT, Right, Left, Right, Left",
+        },
+        {
+            "id": "c4",
+            "platform": "Xbox",
+            "title": "اسپاون موتور کراس Sanchez",
+            "code": "B, A, LB, B, B, LB, B, RB, RT, LT, LB, LB",
+        },
+    ],
+    "tutorials": [
+        {
+            "id": "t1",
+            "title": "🎬 آموزش پولدار شدن سریع در ابتدای بازی",
+            "type": "link",
+            "content": "https://t.me/emiroxg",
+            "desc": "بهترین روش‌های کسب درآمد در ساعات اولیه ورود به وایس سیتی",
+        }
+    ],
+    "votes": {},  # message_key: {"count": int, "voters": [user_id]}
+    "posted_news_links": [],
+    "last_news_date": "",
+}
+
+
+def load_db() -> Dict[str, Any]:
+    if os.path.exists(DB_FILE):
+        try:
+            with open(DB_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                for k, v in DEFAULT_DB.items():
+                    if k not in data:
+                        data[k] = v
+                for sk, sv in DEFAULT_DB["settings"].items():
+                    if sk not in data["settings"]:
+                        data["settings"][sk] = sv
+                return data
+        except Exception as e:
+            print(f"DB load error: {e}")
+    return json.loads(json.dumps(DEFAULT_DB))
+
+
+DB: Dict[str, Any] = load_db()
+ADMIN_AUTHENTICATED = False
+
+
+async def backup_db_to_telegram():
+    if not DB_CHANNEL_ID:
+        return
+    try:
+        raw = json.dumps(DB, ensure_ascii=False, indent=2).encode("utf-8")
+        doc = BufferedInputFile(raw, filename=DB_FILE)
+        msg = await bot.send_document(
+            chat_id=int(DB_CHANNEL_ID),
+            document=doc,
+            caption=f"🗄 بکاپ خودکار دیتابیس EmiX.VI\n🕒 {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        )
+        await bot.pin_chat_message(
+            chat_id=int(DB_CHANNEL_ID), message_id=msg.message_id, disable_notification=True
+        )
+    except Exception as e:
+        print(f"Telegram DB backup warning: {e}")
+
+
+async def restore_db_from_telegram():
+    global DB
+    if not DB_CHANNEL_ID or os.path.exists(DB_FILE):
+        return
+    try:
+        chat = await bot.get_chat(int(DB_CHANNEL_ID))
+        if chat.pinned_message and chat.pinned_message.document:
+            file_info = await bot.get_file(chat.pinned_message.document.file_id)
+            bio = await bot.download_file(file_info.file_path)
+            content = bio.read().decode("utf-8")
+            DB = json.loads(content)
+            with open(DB_FILE, "w", encoding="utf-8") as f:
+                json.dump(DB, f, ensure_ascii=False, indent=2)
+            print("Database restored from Telegram backup channel.")
+    except Exception as e:
+        print(f"Telegram DB restore warning: {e}")
+
+
+def save_db(sync_cloud: bool = True):
+    with open(DB_FILE, "w", encoding="utf-8") as f:
+        json.dump(DB, f, ensure_ascii=False, indent=2)
+    if sync_cloud and DB_CHANNEL_ID:
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(backup_db_to_telegram())
+        except RuntimeError:
+            pass
+
+
+def pe(key: str, fallback: str) -> str:
+    emoji_id = PREMIUM_EMOJIS.get(key, "").strip()
+    if emoji_id:
+        return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
+    return fallback
+
+
+def btn(
+    text: str,
+    callback_data: Optional[str] = None,
+    url: Optional[str] = None,
+    web_app: Optional[WebAppInfo] = None,
+    switch_inline_query_current_chat: Optional[str] = None,
+    style: Optional[str] = None,
+    emoji_key: Optional[str] = None,
+) -> InlineKeyboardButton:
+    kwargs: Dict[str, Any] = {"text": text}
+    if callback_data:
+        kwargs["callback_data"] = callback_data
+    elif url:
+        kwargs["url"] = url
+    elif web_app:
+        kwargs["web_app"] = web_app
+    elif switch_inline_query_current_chat is not None:
+        kwargs["switch_inline_query_current_chat"] = switch_inline_query_current_chat
+
+    fields = getattr(InlineKeyboardButton, "model_fields", {})
+    if style and "style" in fields:
+        kwargs["style"] = style
+    if emoji_key and "icon_custom_emoji_id" in fields:
+        eid = PREMIUM_EMOJIS.get(emoji_key, "").strip()
+        if eid:
+            kwargs["icon_custom_emoji_id"] = eid
+
+    return InlineKeyboardButton(**kwargs)
+
+
+class States(StatesGroup):
+    # قفل شماره و جستجو و پشتیبانی
+    waiting_phone = State()
+    waiting_search = State()
+    waiting_support = State()
+    # ارسال پست توسط کاربر
+    sub_type = State()
+    sub_photo = State()
+    sub_title = State()
+    sub_caption = State()
+    sub_confirm = State()
+    # ورود به پنل ادمین
+    admin_password = State()
+    # تنظیمات متنی ادمین
+    admin_set_sub_channel = State()
+    admin_set_target_channel = State()
+    admin_set_news_channel = State()
+    admin_set_countdown = State()
+    admin_set_webapp = State()
+    admin_broadcast = State()
+    admin_ban_user = State()
+    admin_reply_user = State()
+    # افزودن ماشین جدید در پنل ادمین
+    admin_v_name = State()
+    admin_v_cat = State()
+    admin_v_speed = State()
+    admin_v_loc_text = State()
+    admin_v_car_photo = State()
+    admin_v_map_photo = State()
+    # افزودن چیت در پنل ادمین
+    admin_c_platform = State()
+    admin_c_title = State()
+    admin_c_code = State()
+    # افزودن آموزش در پنل ادمین
+    admin_t_title = State()
+    admin_t_desc = State()
+    admin_t_media = State()
+
+
+def register_user(user: types.User, ref_by: Optional[str] = None):
+    uid = str(user.id)
+    if uid not in DB["users"]:
+        DB["users"][uid] = {
+            "name": user.full_name,
+            "username": user.username or "",
+            "phone": "",
+            "banned": False,
+            "refs": 0,
+            "referred_by": "",
+        }
+        if ref_by and ref_by != uid and ref_by in DB["users"]:
+            DB["users"][uid]["referred_by"] = ref_by
+            DB["users"][ref_by]["refs"] = DB["users"][ref_by].get("refs", 0) + 1
+        save_db(sync_cloud=False)
+    else:
+        DB["users"][uid]["name"] = user.full_name
+        DB["users"][uid]["username"] = user.username or ""
+
+
+async def check_channel_sub(user_id: int) -> bool:
+    if user_id == ADMIN_ID or not DB["settings"].get("force_sub", True):
+        return True
+    ch = DB["settings"].get("sub_channel", "@emiroxg").strip()
+    if not ch:
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id=ch, user_id=user_id)
+        return member.status in ["member", "administrator", "creator"]
+    except Exception as e:
+        print(f"Sub check warning: {e}")
+        return False
+
+
+def join_keyboard() -> InlineKeyboardMarkup:
+    ch = DB["settings"].get("sub_channel", "@emiroxg").lstrip("@")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                btn(
+                    text="📢 عضویت در کانال EmiX Game",
+                    url=f"https://t.me/{ch}",
+                    style="primary",
+                    emoji_key="star",
+                )
+            ],
+            [
+                btn(
+                    text="✅ عضو شدم (تأیید عضویت)",
+                    callback_data="check_sub",
+                    style="success",
+                    emoji_key="check",
+                )
+            ],
+        ]
+    )
+
+
+def phone_request_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(
+                    text="📱 ارسال شماره موبایل و تأیید حساب",
+                    request_contact=True,
+                )
+            ]
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=True,
+    )
+
+
+# ================= میان‌افزار امنیتی سراسری (بن، تعمیرات، جوین اجباری، شماره) =================
+class SecurityMiddleware(BaseMiddleware):
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: Dict[str, Any],
+    ) -> Any:
+        user = data.get("event_from_user")
+        if not user or user.is_bot:
+            return await handler(event, data)
+
+        register_user(user)
+        uid = str(user.id)
+
+        # ادمین از همه محدودیت‌ها معاف است
+        if user.id == ADMIN_ID:
+            return await handler(event, data)
+
+        # ۱. بررسی مسدودیت (Ban)
+        if DB["users"].get(uid, {}).get("banned", False):
+            if isinstance(event, types.Message):
+                await event.answer("⛔ حساب شما توسط مدیریت مسدود شده است.")
+            elif isinstance(event, types.CallbackQuery):
+                await event.answer("⛔ حساب شما مسدود است.", show_alert=True)
+            return
+
+        # ۲. بررسی حالت تعمیرات
+        if DB["settings"].get("maintenance", False):
+            msg_text = "🛠 <b>ربات در حال به‌روزرسانی و تعمیرات است.</b>\nلطفاً دقایقی دیگر مجدداً تلاش کنید."
+            if isinstance(event, types.Message):
+                await event.answer(msg_text)
+            elif isinstance(event, types.CallbackQuery):
+                await event.answer("🛠 ربات در حالت تعمیرات است.", show_alert=True)
+            return
+
+        # ۳. اجازه به دکمه بررسی عضویت
+        if isinstance(event, types.CallbackQuery) and event.data == "check_sub":
+            return await handler(event, data)
+
+        # ۴. قفل جوین اجباری
+        if not await check_channel_sub(user.id):
+            ch = DB["settings"].get("sub_channel", "@emiroxg")
+            lock_text = (
+                f"{pe('lock', '🔒')} <b>قفل عضویت اجباری فعال است</b>\n\n"
+                f"برای دسترسی به نقشه GTA VI، گالری کامل ماشین‌ها و مکان اسپاون‌ها، "
+                f"ابتدا در کانال {html.escape(ch)} عضو شوید:"
+            )
+            if isinstance(event, types.Message):
+                await event.answer(lock_text, reply_markup=join_keyboard())
+            elif isinstance(event, types.CallbackQuery):
+                await event.answer("❌ ابتدا باید در کانال عضو شوید!", show_alert=True)
+                if event.message:
+                    await event.message.answer(lock_text, reply_markup=join_keyboard())
+            return
+
+        # ۵. قفل دریافت شماره تماس (در صورت فعال بودن توسط ادمین)
+        if DB["settings"].get("force_phone", False):
+            has_phone = bool(DB["users"].get(uid, {}).get("phone"))
+            if not has_phone:
+                if isinstance(event, types.Message) and event.contact:
+                    return await handler(event, data)
+                phone_text = (
+                    "📱 <b>تأیید شماره موبایل</b>\n\n"
+                    "برای جلوگیری از اسپم و استفاده از امکانات ربات، روی دکمه زیر بزنید تا شماره شما تأیید شود:"
+                )
+                if isinstance(event, types.Message):
+                    await event.answer(phone_text, reply_markup=phone_request_keyboard())
+                elif isinstance(event, types.CallbackQuery):
+                    await event.answer("ابتدا شماره موبایل خود را تأیید کنید.", show_alert=True)
+                    if event.message:
+                        await event.message.answer(
+                            phone_text, reply_markup=phone_request_keyboard()
+                        )
+                return
+
+        return await handler(event, data)
+
+
+dp.message.middleware(SecurityMiddleware())
+dp.callback_query.middleware(SecurityMiddleware())
+
+
+def cancel_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[btn("❌ لغو عملیات", callback_data="cancel_op", style="danger")]]
+    )
+
+
+def main_reply_kb() -> ReplyKeyboardMarkup:
+    webapp = DB["settings"].get("webapp_url", WEBAPP_URL)
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🗺️ مینی‌اپ نقشه تعاملی GTA VI", web_app=WebAppInfo(url=webapp))],
+            [
+                KeyboardButton(text="🚘 گالری ماشین‌ها و مکان‌ها"),
+                KeyboardButton(text="📸 ارسال عکس به چنل"),
+            ],
+            [
+                KeyboardButton(text="🎮 کد تقلب‌ها (Cheats)"),
+                KeyboardButton(text="🎓 آموزش‌های بازی"),
+            ],
+            [
+                KeyboardButton(text="📰 اخبار و آنلاین"),
+                KeyboardButton(text="🎁 دعوت دوستان"),
+                KeyboardButton(text="💬 پشتیبانی"),
+            ],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def main_inline_kb() -> InlineKeyboardMarkup:
+    webapp = DB["settings"].get("webapp_url", WEBAPP_URL)
+    ch = DB["settings"].get("sub_channel", "@emiroxg").lstrip("@")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                btn(
+                    text="🗺️ باز کردن نقشه تعاملی GTA VI",
+                    web_app=WebAppInfo(url=webapp),
+                    style="primary",
+                    emoji_key="map",
+                )
+            ],
+            [
+                btn(
+                    text="🚘 گالری کامل ماشین‌ها",
+                    callback_data="browse_vehicles",
+                    style="success",
+                    emoji_key="car",
+                ),
+                btn(
+                    text="🔍 جست‌وجوی سریع",
+                    switch_inline_query_current_chat="",
+                ),
+            ],
+            [
+                btn(
+                    text="🎮 کد تقلب‌ها (PS5 / Xbox)",
+                    callback_data="menu_cheats",
+                ),
+                btn(
+                    text="🎓 آموزش‌های بازی",
+                    callback_data="menu_tutorials",
+                ),
+            ],
+            [
+                btn(
+                    text="📸 ارسال عکس ماشین / راز مخفی",
+                    callback_data="start_submit",
+                    emoji_key="camera",
+                )
+            ],
+            [
+                btn(text="📰 اخبار و وضعیت آنلاین", callback_data="menu_news", emoji_key="news"),
+                btn(text="✈️ کانال رسمی", url=f"https://t.me/{ch}"),
+            ],
+        ]
+    )
+
+
+# ================= دریافت شماره تماس =================
+@dp.message(F.contact)
+async def handle_contact(message: types.Message):
+    if message.contact.user_id != message.from_user.id:
+        await message.answer("⚠️ لطفاً فقط شماره خودتان را با دکمه زیر ارسال کنید.")
+        return
+    uid = str(message.from_user.id)
+    register_user(message.from_user)
+    DB["users"][uid]["phone"] = message.contact.phone_number
+    save_db()
+    await message.answer(
+        f"{pe('check', '✅')} شماره موبایل شما با موفقیت تأیید شد!",
+        reply_markup=main_reply_kb(),
+    )
+    await message.answer("👇 منوی اصلی ربات:", reply_markup=main_inline_kb())
+
+
+# ================= استارت و تأیید عضویت =================
+@dp.message(CommandStart())
+async def cmd_start(message: types.Message, state: FSMContext):
+    await state.clear()
+    args = message.text.split(maxsplit=1)
+    ref_by = args[1].strip() if len(args) > 1 and args[1].strip().isdigit() else None
+    register_user(message.from_user, ref_by=ref_by)
+
+    welcome = (
+        f"{pe('fire', '🔥')} سلام <b>{html.escape(message.from_user.first_name)}</b> عزیز!\n\n"
+        f"به مرجع کامل <b>EmiX.VI | GTA VI</b> خوش آمدید {pe('star', '🎮')}\n\n"
+        f"• مشاهده <b>عکس تمام خودروها و موتورها</b> به همراه <b>عکس دقیق مکان اسپاون</b> روی نقشه\n"
+        f"• کد تقلب‌های PS5 و Xbox و آموزش‌های کامل بازی\n"
+        f"• ارسال عکس ماشین یا ایستر اگ‌های کشف‌شده مستقیم به کانال"
+    )
+    await message.answer(welcome, reply_markup=main_reply_kb())
+    await message.answer(f"{pe('star', '👇')} <b>از منوی زیر انتخاب کنید:</b>", reply_markup=main_inline_kb())
+
+
+@dp.callback_query(F.data == "check_sub")
+async def check_sub_cb(callback: types.CallbackQuery):
+    if await check_channel_sub(callback.from_user.id):
+        await callback.message.delete()
+        await callback.message.answer(
+            f"{pe('check', '✅')} عضویت شما تأیید شد!", reply_markup=main_reply_kb()
+        )
+        await callback.message.answer("👇 منوی اصلی:", reply_markup=main_inline_kb())
+    else:
+        await callback.answer("❌ هنوز در کانال عضو نشده‌اید!", show_alert=True)
+
+
+@dp.callback_query(F.data == "cancel_op")
+async def cancel_op_cb(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.message.edit_text("❌ عملیات لغو شد.")
+    await callback.answer()
+
+
+# ================= گالری کامل ماشین‌ها و نمایش عکس مکان اسپاون =================
+def vehicles_list_kb() -> InlineKeyboardMarkup:
+    rows = []
+    v_items = list(DB["vehicles"].items())
+    for i in range(0, len(v_items), 2):
+        row = []
+        for vid, vdata in v_items[i : i + 2]:
+            row.append(btn(text=f"🚘 {vdata['name']}", callback_data=f"veh:{vid}"))
+        rows.append(row)
+    rows.append(
+        [
+            btn(
+                text="🗺️ باز کردن کل نقشه در مینی‌اپ",
+                web_app=WebAppInfo(url=DB["settings"].get("webapp_url", WEBAPP_URL)),
+                style="primary",
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@dp.callback_query(F.data == "browse_vehicles")
+@dp.message(F.text == "🚘 گالری ماشین‌ها و مکان‌ها")
+async def show_vehicles_menu(event: types.Message | types.CallbackQuery):
+    if not DB["vehicles"]:
+        text = "⚠️ هنوز خودرویی در لیست ثبت نشده است."
+        if isinstance(event, types.CallbackQuery):
+            await event.answer(text, show_alert=True)
+        else:
+            await event.answer(text)
+        return
+
+    text = (
+        f"{pe('car', '🚘')} <b>لیست کامل خودروها و موتورسیکلت‌های GTA VI</b>\n\n"
+        "روی نام هر وسیله بزنید تا <b>عکس کامل آن</b> و دکمه <b>📍 مکان ماشین (عکس لوکیشن روی نقشه)</b> نمایش داده شود:"
+    )
+    if isinstance(event, types.CallbackQuery):
+        await event.message.answer(text, reply_markup=vehicles_list_kb())
+        await event.answer()
+    else:
+        await event.answer(text, reply_markup=vehicles_list_kb())
+
+
+@dp.callback_query(F.data.startswith("veh:"))
+async def show_vehicle_detail(callback: types.CallbackQuery):
+    vid = callback.data.split(":", 1)[1]
+    v = DB["vehicles"].get(vid)
+    if not v:
+        await callback.answer("❌ این وسیله یافت نشد.", show_alert=True)
+        return
+
+    webapp = DB["settings"].get("webapp_url", WEBAPP_URL)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                btn(
+                    text="📍 مکان ماشین (نمایش عکس لوکیشن)",
+                    callback_data=f"veh_loc:{vid}",
+                    style="success",
+                    emoji_key="map",
+                )
+            ],
+            [
+                btn(
+                    text="🗺️ مشاهده روی نقشه تعاملی",
+                    web_app=WebAppInfo(url=f"{webapp}{v.get('query', '')}"),
+                    style="primary",
+                ),
+                btn(text="🔙 لیست ماشین‌ها", callback_data="browse_vehicles"),
+            ],
+        ]
+    )
+    caption = (
+        f"{pe('car', '🚘')} <b>{html.escape(v['name'])}</b>\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🏷 <b>دسته‌بندی:</b> {html.escape(v.get('category', 'نامشخص'))}\n"
+        f"⚡ <b>حداکثر سرعت:</b> <code>{html.escape(v.get('speed', 'نامشخص'))}</code>\n"
+        f"📍 <b>منطقه اسپاون:</b> {html.escape(v.get('location_text', 'نامشخص'))}\n\n"
+        f"👇 برای دیدن عکس دقیق محل پیدا شدن روی نقشه، دکمه سبز رنگ زیر را بزنید:"
+    )
+    try:
+        await callback.message.answer_photo(
+            photo=v["car_photo"], caption=caption, reply_markup=kb
+        )
+    except Exception:
+        await callback.message.answer(caption, reply_markup=kb)
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("veh_loc:"))
+async def show_vehicle_location_photo(callback: types.CallbackQuery):
+    vid = callback.data.split(":", 1)[1]
+    v = DB["vehicles"].get(vid)
+    if not v:
+        await callback.answer("❌ این وسیله یافت نشد.", show_alert=True)
+        return
+
+    map_photo = v.get("map_photo") or v.get("car_photo")
+    caption = (
+        f"{pe('map', '📍')} <b>مکان دقیق اسپاون {html.escape(v['name'])}:</b>\n\n"
+        f"🗺 <b>آدرس:</b> {html.escape(v.get('location_text', ''))}\n"
+        f"💡 به علامت مشخص‌شده روی تصویر نقشه بالا بروید."
+    )
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [btn(text="🔙 بازگشت به لیست ماشین‌ها", callback_data="browse_vehicles")]
+        ]
+    )
+    try:
+        await callback.message.answer_photo(
+            photo=map_photo, caption=caption, reply_markup=kb
+        )
+    except Exception:
+        await callback.message.answer(caption, reply_markup=kb)
+    await callback.answer()
+
+
+# ================= جست‌وجوی سریع Inline در همه چت‌ها =================
+@dp.inline_query()
+async def inline_vehicle_search(inline_query: types.InlineQuery):
+    q = inline_query.query.lower().strip()
+    results = []
+    for vid, v in DB["vehicles"].items():
+        if not q or q in vid.lower() or q in v["name"].lower() or q in v.get("category", "").lower():
+            text = (
+                f"🚘 <b>{html.escape(v['name'])}</b> ({html.escape(v.get('category', ''))})\n"
+                f"⚡ سرعت: {html.escape(v.get('speed', ''))}\n"
+                f"📍 مکان اسپاون: {html.escape(v.get('location_text', ''))}\n"
+                f"🔗 {DB['settings'].get('sub_channel', '@emiroxg')}"
+            )
+            results.append(
+                InlineQueryResultArticle(
+                    id=vid,
+                    title=v["name"],
+                    description=f"{v.get('category', '')} | {v.get('location_text', '')}",
+                    input_message_content=InputTextMessageContent(message_text=text),
+                )
+            )
+    await inline_query.answer(results[:20], cache_time=5)
+
+
+# ================= کد تقلب‌ها (Cheats) =================
+@dp.callback_query(F.data == "menu_cheats")
+@dp.message(F.text == "🎮 کد تقلب‌ها (Cheats)")
+async def cheats_menu(event: types.Message | types.CallbackQuery):
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                btn("🎮 کدهای PS5", callback_data="cheats:PS5", style="primary"),
+                btn("🟢 کدهای Xbox", callback_data="cheats:Xbox", style="success"),
+            ]
+        ]
+    )
+    text = f"{pe('star', '🎮')} <b>مرجع کد تقلب‌های GTA VI</b>\n\nپلتفرم خود را انتخاب کنید:"
+    if isinstance(event, types.CallbackQuery):
+        await event.message.answer(text, reply_markup=kb)
+        await event.answer()
+    else:
+        await event.answer(text, reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("cheats:"))
+async def show_platform_cheats(callback: types.CallbackQuery):
+    plat = callback.data.split(":", 1)[1]
+    items = [c for c in DB["cheats"] if c.get("platform", "").lower() == plat.lower()]
+    if not items:
+        await callback.answer(f"هنوز کد تقلبی برای {plat} ثبت نشده است.", show_alert=True)
+        return
+
+    lines = [f"🎮 <b>کد تقلب‌های GTA VI نسخه {html.escape(plat)}:</b>\n"]
+    for c in items:
+        lines.append(f"🔹 <b>{html.escape(c['title'])}:</b>\n<code>{html.escape(c['code'])}</code>\n")
+    await callback.message.answer("\n".join(lines))
+    await callback.answer()
+
+
+# ================= آموزش‌های بازی (پویا از پنل ادمین) =================
+@dp.callback_query(F.data == "menu_tutorials")
+@dp.message(F.text == "🎓 آموزش‌های بازی")
+async def tutorials_menu(event: types.Message | types.CallbackQuery):
+    tuts = DB.get("tutorials", [])
+    if not tuts:
+        msg = "🎓 هنوز آموزشی ثبت نشده است. به‌زودی ویدیوها و راهنماها اضافه می‌شوند."
+        if isinstance(event, types.CallbackQuery):
+            await event.answer(msg, show_alert=True)
+        else:
+            await event.answer(msg)
+        return
+
+    rows = []
+    for t in tuts:
+        if t.get("type") == "link":
+            rows.append([btn(text=t["title"], url=t["content"], style="primary")])
+        else:
+            rows.append([btn(text=t["title"], callback_data=f"tut:{t['id']}", style="success")])
+
+    kb = InlineKeyboardMarkup(inline_keyboard=rows)
+    text = f"{pe('star', '🎓')} <b>بخش آموزش‌ها و راهنمای GTA VI</b>\n\nروی عنوان آموزش مورد نظر بزنید:"
+    if isinstance(event, types.CallbackQuery):
+        await event.message.answer(text, reply_markup=kb)
+        await event.answer()
+    else:
+        await event.answer(text, reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("tut:"))
+async def send_tutorial_video(callback: types.CallbackQuery):
+    tid = callback.data.split(":", 1)[1]
+    tut = next((t for t in DB.get("tutorials", []) if t["id"] == tid), None)
+    if not tut:
+        await callback.answer("❌ آموزش یافت نشد.", show_alert=True)
+        return
+
+    caption = f"🎓 <b>{html.escape(tut['title'])}</b>\n\n{html.escape(tut.get('desc', ''))}"
+    try:
+        await callback.message.answer_video(video=tut["content"], caption=caption)
+    except Exception:
+        await callback.message.answer(f"{caption}\n🔗 {tut['content']}")
+    await callback.answer()
+
+
+# ================= ارسال عکس ماشین یا راز مخفی به چنل + رأی‌گیری =================
+@dp.callback_query(F.data == "start_submit")
+@dp.message(F.text == "📸 ارسال عکس به چنل")
+async def start_submission(event: types.Message | types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    await state.set_state(States.sub_type)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [btn("🚘 عکس ماشین / موتور", callback_data="subtype:car", style="primary")],
+            [btn("🕵️ لوکیشن مخفی / ایستر اگ", callback_data="subtype:secret", style="success")],
+            [btn("❌ لغو", callback_data="cancel_op", style="danger")],
+        ]
+    )
+    text = f"{pe('camera', '📸')} <b>ارسال پست به کانال</b>\n\nموضوع عکس شما چیست؟"
+    if isinstance(event, types.CallbackQuery):
+        await event.message.answer(text, reply_markup=kb)
+        await event.answer()
+    else:
+        await event.answer(text, reply_markup=kb)
+
+
+@dp.callback_query(States.sub_type, F.data.startswith("subtype:"))
+async def select_sub_type(callback: types.CallbackQuery, state: FSMContext):
+    stype = callback.data.split(":", 1)[1]
+    await state.update_data(stype=stype)
+    await state.set_state(States.sub_photo)
+    await callback.message.edit_text(
+        "📸 <b>مرحله ۱ از ۳:</b> لطفاً عکس را ارسال کنید:", reply_markup=cancel_kb()
+    )
+    await callback.answer()
+
+
+@dp.message(States.sub_photo, F.photo)
+async def receive_sub_photo(message: types.Message, state: FSMContext):
+    await state.update_data(photo_id=message.photo[-1].file_id)
+    await state.set_state(States.sub_title)
+    await message.answer(
+        "✍️ <b>مرحله ۲ از ۳:</b> نام ماشین یا عنوان لوکیشن مخفی را بنویسید:",
+        reply_markup=cancel_kb(),
+    )
+
+
+@dp.message(States.sub_title, F.text)
+async def receive_sub_title(message: types.Message, state: FSMContext):
+    await state.update_data(title=message.text.strip()[:80])
+    await state.set_state(States.sub_caption)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [btn("⏭️ بدون کپشن", callback_data="sub_skip_cap", style="primary")],
+            [btn("❌ لغو", callback_data="cancel_op", style="danger")],
+        ]
+    )
+    await message.answer(
+        "📝 <b>مرحله ۳ از ۳:</b> توضیحات یا آدرس محل عکس را بنویسید:", reply_markup=kb
+    )
+
+
+@dp.callback_query(States.sub_caption, F.data == "sub_skip_cap")
+async def skip_sub_cap(callback: types.CallbackQuery, state: FSMContext):
+    await state.update_data(caption="")
+    await preview_submission(callback.message, callback.from_user, state)
+    await callback.answer()
+
+
+@dp.message(States.sub_caption, F.text)
+async def receive_sub_cap(message: types.Message, state: FSMContext):
+    await state.update_data(caption=message.text.strip()[:600])
+    await preview_submission(message, message.from_user, state)
+
+
+async def preview_submission(message: types.Message, sender: types.User, state: FSMContext):
+    data = await state.get_data()
+    tag = "🚘 خودرو / موتور" if data.get("stype") == "car" else "🕵️ لوکیشن مخفی / ایستر اگ"
+    sender_name = f"@{sender.username}" if sender.username else html.escape(sender.full_name)
+    target_ch = DB["settings"].get("target_channel", "@emiroxg")
+
+    final_cap = f"{pe('car', '🔥')} <b>{html.escape(data['title'])}</b> ({tag})\n"
+    if data.get("caption"):
+        final_cap += f"\n📝 {html.escape(data['caption'])}\n"
+    final_cap += f"\n👤 ارسالی از: {sender_name}\n🎮 {html.escape(target_ch)}"
+
+    await state.update_data(final_cap=final_cap)
+    await state.set_state(States.sub_confirm)
+
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [btn("✅ تایید و انتشار در چنل", callback_data="sub_publish", style="success")],
+            [btn("❌ لغو", callback_data="cancel_op", style="danger")],
+        ]
+    )
+    await message.answer_photo(
+        photo=data["photo_id"],
+        caption=f"👀 <b>پیش‌نمایش پست شما:</b>\n━━━━━━━━━━━━━━\n{final_cap}",
+        reply_markup=kb,
+    )
+
+
+def vote_channel_kb(vote_key: str, count: int = 0) -> InlineKeyboardMarkup:
+    webapp = DB["settings"].get("webapp_url", WEBAPP_URL)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                btn(text=f"🔥 پسندیدم ({count})", callback_data=f"vote:{vote_key}"),
+                btn(text="🗺️ نقشه GTA VI", url=webapp),
+            ]
+        ]
+    )
+
+
+@dp.callback_query(States.sub_confirm, F.data == "sub_publish")
+async def publish_submission(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    target_ch = DB["settings"].get("target_channel", "@emiroxg")
+    vote_key = f"{callback.from_user.id}_{int(datetime.now().timestamp())}"
+    DB["votes"][vote_key] = {"count": 0, "voters": []}
+
+    if DB["settings"].get("require_approval", False):
+        adm_kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    btn("✅ انتشار در چنل", callback_data=f"adm_pub:{vote_key}", style="success"),
+                    btn("🗑 رد کردن", callback_data="adm_rej", style="danger"),
+                ]
+            ]
+        )
+        await bot.send_photo(
+            chat_id=ADMIN_ID,
+            photo=data["photo_id"],
+            caption=data["final_cap"],
+            reply_markup=adm_kb,
+        )
+        await callback.message.edit_caption(caption="⏳ پست شما برای تایید مدیریت ارسال شد.")
+    else:
+        try:
+            sent = await bot.send_photo(
+                chat_id=target_ch,
+                photo=data["photo_id"],
+                caption=data["final_cap"],
+                reply_markup=vote_channel_kb(vote_key, 0),
+            )
+            save_db()
+            ch_clean = target_ch.lstrip("@")
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [btn("👀 مشاهده در چنل", url=f"https://t.me/{ch_clean}/{sent.message_id}")]
+                ]
+            )
+            await callback.message.edit_caption(
+                caption="🎉 <b>پست شما با موفقیت در کانال منتشر شد!</b>", reply_markup=kb
+            )
+        except Exception as e:
+            await callback.message.edit_caption(
+                caption="❌ خطا در ارسال به چنل! مطمئن شوید ربات در چنل مقصد ادمین است."
+            )
+            print(f"Publish error: {e}")
+
+    await state.clear()
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("vote:"))
+async def channel_vote_cb(callback: types.CallbackQuery):
+    vote_key = callback.data.split(":", 1)[1]
+    vdata = DB["votes"].setdefault(vote_key, {"count": 0, "voters": []})
+    uid = callback.from_user.id
+    if uid in vdata["voters"]:
+        vdata["voters"].remove(uid)
+        vdata["count"] = max(0, vdata["count"] - 1)
+        ans = "رأی شما پس گرفته شد."
+    else:
+        vdata["voters"].append(uid)
+        vdata["count"] += 1
+        ans = "🔥 رأی شما ثبت شد!"
+    save_db(sync_cloud=False)
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=vote_channel_kb(vote_key, vdata["count"])
+        )
+    except Exception:
+        pass
+    await callback.answer(ans)
+
+
+@dp.callback_query(F.data.startswith("adm_pub:"))
+async def admin_approve_sub(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        return
+    vote_key = callback.data.split(":", 1)[1]
+    target_ch = DB["settings"].get("target_channel", "@emiroxg")
+    cap = callback.message.html_text or callback.message.caption or ""
+    await bot.send_photo(
+        chat_id=target_ch,
+        photo=callback.message.photo[-1].file_id,
+        caption=cap,
+        reply_markup=vote_channel_kb(vote_key, 0),
+    )
+    save_db()
+    await callback.message.edit_caption(caption=f"{cap}\n\n✅ <b>منتشر شد.</b>")
+    await callback.answer("منتشر شد!")
+
+
+@dp.callback_query(F.data == "adm_rej")
+async def admin_reject_sub(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        return
+    await callback.message.delete()
+    await callback.answer("حذف شد.")
+
+
+# ================= اخبار، وضعیت آنلاین و دعوت دوستان =================
+@dp.callback_query(F.data == "menu_news")
+@dp.message(F.text == "📰 اخبار و آنلاین")
+async def show_news_and_online(event: types.Message | types.CallbackQuery):
+    cd_text = DB["settings"].get("online_countdown_text", "")
+    news_ch = DB["settings"].get("news_channel", "@emiroxg")
+    text = (
+        f"{pe('news', '📰')} <b>وضعیت بخش آنلاین و اخبار GTA VI</b>\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"{html.escape(cd_text)}\n\n"
+        f"📡 جدیدترین اخبار فارسی روزانه در کانال {html.escape(news_ch)} منتشر می‌شود."
+    )
+    if isinstance(event, types.CallbackQuery):
+        await event.message.answer(text)
+        await event.answer()
+    else:
+        await event.answer(text)
+
+
+@dp.message(F.text == "🎁 دعوت دوستان")
+async def referral_menu(message: types.Message):
+    me = await bot.get_me()
+    uid = str(message.from_user.id)
+    refs = DB["users"].get(uid, {}).get("refs", 0)
+    ref_link = f"https://t.me/{me.username}?start={uid}"
+    await message.answer(
+        f"🎁 <b>سیستم دعوت دوستان EmiX.VI</b>\n\n"
+        f"👥 تعداد دعوت‌های موفق شما: <b>{refs} نفر</b>\n\n"
+        f"🔗 لینک اختصاصی شما برای دعوت دوستان:\n<code>{ref_link}</code>"
+    )
+
+
+# ================= پشتیبانی و پاسخ مستقیم ادمین =================
+@dp.message(F.text == "💬 پشتیبانی")
+async def start_support(message: types.Message, state: FSMContext):
+    await state.set_state(States.waiting_support)
+    await message.answer(
+        "✍️ پیام خود را بنویسید تا مستقیم برای مدیریت ارسال شود:", reply_markup=cancel_kb()
+    )
+
+
+@dp.message(States.waiting_support)
+async def send_support_msg(message: types.Message, state: FSMContext):
+    u = message.from_user
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [btn("✍️ پاسخ به این کاربر", callback_data=f"adm_reply:{u.id}", style="primary")]
+        ]
+    )
+    await bot.send_message(
+        ADMIN_ID,
+        f"📩 <b>پیام پشتیبانی جدید:</b>\n"
+        f"👤 نام: {html.escape(u.full_name)} (<code>{u.id}</code>)\n"
+        f"🆔 @{u.username if u.username else 'ندارد'}\n\n"
+        f"💬 پیام:\n{html.escape(message.text or '[فایل/رسانه]')}",
+        reply_markup=kb,
+    )
+    await message.answer("✅ پیام شما برای مدیریت ارسال شد.")
+    await state.clear()
+
+
+# ================= خبرنگار خودکار روزانه به زبان فارسی =================
+async def translate_news_to_persian(title: str, summary: str) -> str:
+    if GEMINI_API_KEY:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+        prompt = (
+            "این خبر بازی GTA VI را به زبان فارسی روان، جذاب و گیمینگ ترجمه و خلاصه کن. "
+            "فقط یک تیتر کوتاه و ۲ تا ۳ خط توضیح مفید بنویس (بدون مقدمه اضافی):\n\n"
+            f"Title: {title}\nSummary: {summary}"
+        )
+        payload = {"contents": [{"parts": [{"text": prompt}]}]}
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(url, json=payload, timeout=20) as resp:
+                    if resp.status == 200:
+                        res = await resp.json()
+                        return res["candidates"][0]["content"]["parts"][0]["text"].strip()
+        except Exception as e:
+            print(f"Gemini translate warning: {e}")
+
+    return (
+        f"🔥 <b>خبر جدید از دنیای GTA VI:</b>\n"
+        f"📌 <b>{html.escape(title)}</b>\n\n"
+        f"📝 {html.escape(summary[:350])}..."
+    )
+
+
+async def fetch_and_post_persian_news(force: bool = False) -> str:
+    rss_url = DB["settings"].get("rss_url", "https://www.rockstargames.com/newswire.rss")
+    news_ch = DB["settings"].get("news_channel", "@emiroxg")
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(rss_url, timeout=20) as resp:
+                if resp.status != 200:
+                    return "❌ خطا در اتصال به منبع خبری."
+                xml_text = await resp.text()
+
+        root = ET.fromstring(xml_text)
+        items = root.findall(".//item")
+        posted = DB.setdefault("posted_news_links", [])
+
+        for item in items[:10]:
+            title_el = item.find("title")
+            link_el = item.find("link")
+            desc_el = item.find("description")
+            title = title_el.text.strip() if title_el is not None and title_el.text else ""
+            link = link_el.text.strip() if link_el is not None and link_el.text else ""
+            desc = desc_el.text.strip() if desc_el is not None and desc_el.text else ""
+
+            if not title or (not force and link in posted):
+                continue
+
+            if "gta" not in title.lower() and "grand theft auto" not in title.lower() and not force:
+                continue
+
+            fa_body = await translate_news_to_persian(title, desc)
+            post_text = (
+                f"{pe('news', '📰')} <b>اخبار اختصاصی GTA VI</b>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"{fa_body}\n\n"
+                f"🔗 <a href=\"{html.escape(link)}\">مشاهده منبع اصلی خبر</a>\n"
+                f"🎮 {html.escape(news_ch)}"
+            )
+            await bot.send_message(chat_id=news_ch, text=post_text, disable_web_page_preview=False)
+            if link and link not in posted:
+                posted.append(link)
+                if len(posted) > 100:
+                    DB["posted_news_links"] = posted[-100:]
+            save_db()
+            return "✅ خبر جدید به زبان فارسی در کانال منتشر شد!"
+
+        return "ℹ️ خبر جدید منتشرنشده‌ای در فید یافت نشد."
+    except Exception as e:
+        print(f"News fetch error: {e}")
+        return f"❌ خطا در دریافت خبر: {e}"
+
+
+async def daily_news_scheduler():
+    while True:
+        await asyncio.sleep(60)
+        if not DB["settings"].get("auto_news", True):
+            continue
+        now = datetime.now(timezone.utc)
+        today_str = now.strftime("%Y-%m-%d")
+        target_hour = int(DB["settings"].get("news_hour_utc", 14))
+        if now.hour == target_hour and DB.get("last_news_date") != today_str:
+            DB["last_news_date"] = today_str
+            save_db(sync_cloud=False)
+            await fetch_and_post_persian_news(force=False)
+
+
+# ================= استخراج آیدی ایموجی پرمیوم برای ادمین =================
+@dp.message(F.from_user.id == ADMIN_ID, F.entities)
+async def inspect_premium_emoji(message: types.Message, state: FSMContext):
+    if await state.get_state() is not None:
+        return
+    ids = [
+        f"<code>{e.custom_emoji_id}</code>"
+        for e in message.entities
+        if e.type == "custom_emoji" and e.custom_emoji_id
+    ]
+    if ids:
+        await message.reply("✨ <b>آیدی ایموجی پرمیوم:</b>\n" + "\n".join(ids))
+
+
+# ================= پنل مدیریت اختصاصی /Imanxbnd با رمز iman2136 =================
+def admin_dashboard_text() -> str:
+    s = DB["settings"]
+    return (
+        f"🔐 <b>پنل مدیریت کل EmiX.VI</b>\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"👥 کاربران: <b>{len(DB['users'])}</b> | 🚘 خودروها: <b>{len(DB['vehicles'])}</b>\n"
+        f"🎮 چیت‌ها: <b>{len(DB['cheats'])}</b> | 🎓 آموزش‌ها: <b>{len(DB['tutorials'])}</b>\n\n"
+        f"📢 جوین اجباری: <b>{'روشن ✅' if s['force_sub'] else 'خاموش ❌'}</b> ({html.escape(s['sub_channel'])})\n"
+        f"📱 قفل شماره تماس: <b>{'روشن ✅' if s['force_phone'] else 'خاموش ❌'}</b>\n"
+        f"📤 چنل مقصد عکس‌ها: <b>{html.escape(s['target_channel'])}</b>\n"
+        f"🛡 تایید ادمین قبل پست: <b>{'روشن ✅' if s['require_approval'] else 'خاموش ❌'}</b>\n"
+        f"📰 خبرنگار خودکار فارسی: <b>{'روشن ✅' if s['auto_news'] else 'خاموش ❌'}</b> ({html.escape(s['news_channel'])})\n"
+        f"🛠 حالت تعمیرات: <b>{'فعال 🟠' if s['maintenance'] else 'غیرفعال 🟢'}</b>"
+    )
+
+
+def admin_dashboard_kb() -> InlineKeyboardMarkup:
+    s = DB["settings"]
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                btn(
+                    f"📢 جوین اجباری: {'روشن' if s['force_sub'] else 'خاموش'}",
+                    callback_data="adm_tog:force_sub",
+                    style="primary",
+                ),
+                btn("✏️ تغییر چنل جوین", callback_data="adm_ask:sub_ch"),
+            ],
+            [
+                btn(
+                    f"📱 قفل شماره: {'روشن' if s['force_phone'] else 'خاموش'}",
+                    callback_data="adm_tog:force_phone",
+                    style="primary",
+                ),
+                btn(
+                    f"🛡 تایید پست: {'روشن' if s['require_approval'] else 'خاموش'}",
+                    callback_data="adm_tog:require_approval",
+                ),
+            ],
+            [
+                btn("📤 تغییر چنل مقصد عکس‌ها", callback_data="adm_ask:target_ch", style="success"),
+                btn("🌐 تغییر لینک مینی‌اپ", callback_data="adm_ask:webapp"),
+            ],
+            [
+                btn("🚘 مدیریت خودروها و مکان‌ها", callback_data="adm_veh_menu", style="primary"),
+            ],
+            [
+                btn("🎮 مدیریت چیت‌ها", callback_data="adm_cheat_menu"),
+                btn("🎓 مدیریت آموزش‌ها", callback_data="adm_tut_menu"),
+            ],
+            [
+                btn(
+                    f"📰 خبر خودکار: {'روشن' if s['auto_news'] else 'خاموش'}",
+                    callback_data="adm_tog:auto_news",
+                ),
+                btn("⚡ ارسال فوری خبر فارسی", callback_data="adm_news_now", style="success"),
+            ],
+            [
+                btn("✏️ تغییر چنل اخبار", callback_data="adm_ask:news_ch"),
+                btn("⏳ متن بخش آنلاین", callback_data="adm_ask:countdown"),
+            ],
+            [
+                btn("📣 پیام همگانی", callback_data="adm_ask:broadcast"),
+                btn("🚫 مسدود/آزاد کردن کاربر", callback_data="adm_ask:ban"),
+            ],
+            [
+                btn(
+                    f"🛠 تعمیرات: {'فعال' if s['maintenance'] else 'غیرفعال'}",
+                    callback_data="adm_tog:maintenance",
+                    style="danger",
+                ),
+                btn("🔒 قفل کردن پنل", callback_data="adm_lock", style="danger"),
+            ],
+        ]
+    )
+
+
+@dp.message(Command(ADMIN_PANEL_CMD))
+async def cmd_admin_entry(message: types.Message, state: FSMContext):
+    if message.from_user.id != ADMIN_ID:
+        return
+    await state.clear()
+    if ADMIN_AUTHENTICATED:
+        await message.answer(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
+        return
+    await state.set_state(States.admin_password)
+    await message.answer("🔐 <b>ورود امن به پنل مدیریت</b>\n\nلطفاً رمز عبور پنل را وارد کنید:")
+
+
+@dp.message(States.admin_password, F.text)
+async def verify_admin_password(message: types.Message, state: FSMContext):
+    global ADMIN_AUTHENTICATED
+    if message.from_user.id != ADMIN_ID:
+        return
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+    if message.text.strip() == ADMIN_PASSWORD:
+        ADMIN_AUTHENTICATED = True
+        await state.clear()
+        await message.answer(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
+    else:
+        await message.answer("❌ رمز عبور اشتباه است! دوباره تلاش کنید:")
+
+
+def is_admin_ready(user_id: int) -> bool:
+    return user_id == ADMIN_ID and ADMIN_AUTHENTICATED
+
+
+@dp.callback_query(F.data == "adm_home")
+async def adm_home_cb(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin_ready(callback.from_user.id):
+        await callback.answer("ابتدا با /Imanxbnd وارد شوید.", show_alert=True)
+        return
+    await state.clear()
+    await callback.message.edit_text(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "adm_lock")
+async def adm_lock_cb(callback: types.CallbackQuery, state: FSMContext):
+    global ADMIN_AUTHENTICATED
+    if callback.from_user.id != ADMIN_ID:
+        return
+    ADMIN_AUTHENTICATED = False
+    await state.clear()
+    await callback.message.edit_text("🔒 پنل مدیریت قفل شد. برای ورود مجدد /Imanxbnd را بزنید.")
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("adm_tog:"))
+async def adm_toggle_setting(callback: types.CallbackQuery):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    key = callback.data.split(":", 1)[1]
+    DB["settings"][key] = not DB["settings"].get(key, False)
+    save_db()
+    await callback.message.edit_text(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
+    await callback.answer("✅ تغییر ذخیره شد.")
+
+
+@dp.callback_query(F.data == "adm_news_now")
+async def adm_trigger_news_now(callback: types.CallbackQuery):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    await callback.answer("⏳ در حال دریافت و ترجمه خبر...", show_alert=False)
+    res = await fetch_and_post_persian_news(force=True)
+    await callback.message.answer(res)
+
+
+@dp.callback_query(F.data.startswith("adm_ask:"))
+async def adm_ask_input(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    action = callback.data.split(":", 1)[1]
+    mapping = {
+        "sub_ch": (States.admin_set_sub_channel, "📢 یوزرنیم جدید کانال جوین اجباری را بفرستید (مثلاً <code>@emiroxg</code>):"),
+        "target_ch": (States.admin_set_target_channel, "📤 یوزرنیم یا آیدی عددی چنل مقصد عکس‌ها را بفرستید (مثلاً <code>@emiroxg</code>):"),
+        "news_ch": (States.admin_set_news_channel, "📰 یوزرنیم چنل انتشار اخبار فارسی را بفرستید:"),
+        "webapp": (States.admin_set_webapp, "🌐 لینک جدید مینی‌اپ (HTTPS) را بفرستید:"),
+        "countdown": (States.admin_set_countdown, "⏳ متن جدید بخش وضعیت آنلاین / نسخه PC را بفرستید:"),
+        "broadcast": (States.admin_broadcast, "📣 متن پیام همگانی برای همه کاربران را بفرستید:"),
+        "ban": (States.admin_ban_user, "🚫 آیدی عددی کاربر را بفرستید تا وضعیت مسدودیتش تغییر کند:"),
+    }
+    st, prompt = mapping[action]
+    await state.set_state(st)
+    await callback.message.answer(prompt, reply_markup=cancel_kb())
+    await callback.answer()
+
+
+@dp.message(States.admin_set_sub_channel, F.text)
+async def save_sub_ch(message: types.Message, state: FSMContext):
+    DB["settings"]["sub_channel"] = message.text.strip()
+    save_db()
+    await state.clear()
+    await message.answer("✅ کانال جوین اجباری تغییر کرد.", reply_markup=admin_dashboard_kb())
+
+
+@dp.message(States.admin_set_target_channel, F.text)
+async def save_target_ch(message: types.Message, state: FSMContext):
+    DB["settings"]["target_channel"] = message.text.strip()
+    save_db()
+    await state.clear()
+    await message.answer("✅ چنل مقصد پست‌ها تغییر کرد.", reply_markup=admin_dashboard_kb())
+
+
+@dp.message(States.admin_set_news_channel, F.text)
+async def save_news_ch(message: types.Message, state: FSMContext):
+    DB["settings"]["news_channel"] = message.text.strip()
+    save_db()
+    await state.clear()
+    await message.answer("✅ چنل اخبار تغییر کرد.", reply_markup=admin_dashboard_kb())
+
+
+@dp.message(States.admin_set_webapp, F.text)
+async def save_webapp(message: types.Message, state: FSMContext):
+    DB["settings"]["webapp_url"] = message.text.strip()
+    save_db()
+    await state.clear()
+    await message.answer("✅ لینک مینی‌اپ به‌روزرسانی شد.", reply_markup=admin_dashboard_kb())
+
+
+@dp.message(States.admin_set_countdown, F.text)
+async def save_countdown(message: types.Message, state: FSMContext):
+    DB["settings"]["online_countdown_text"] = message.text.strip()
+    save_db()
+    await state.clear()
+    await message.answer("✅ متن وضعیت آنلاین تغییر کرد.", reply_markup=admin_dashboard_kb())
+
+
+@dp.message(States.admin_ban_user, F.text)
+async def toggle_ban_user(message: types.Message, state: FSMContext):
+    uid = message.text.strip()
+    if uid not in DB["users"]:
+        DB["users"][uid] = {"name": "کاربر", "banned": True}
+    else:
+        DB["users"][uid]["banned"] = not DB["users"][uid].get("banned", False)
+    status = "مسدود 🚫" if DB["users"][uid]["banned"] else "آزاد ✅"
+    save_db()
+    await state.clear()
+    await message.answer(f"وضعیت کاربر <code>{uid}</code> تغییر کرد به: <b>{status}</b>")
+
+
+@dp.message(States.admin_broadcast)
+async def run_broadcast(message: types.Message, state: FSMContext):
+    sent = 0
+    for uid in list(DB["users"].keys()):
+        try:
+            await message.copy_to(chat_id=int(uid))
+            sent += 1
+            await asyncio.sleep(0.05)
+        except Exception:
+            pass
+    await state.clear()
+    await message.answer(f"✅ پیام همگانی برای <b>{sent}</b> کاربر ارسال شد.")
+
+
+@dp.callback_query(F.data.startswith("adm_reply:"))
+async def start_reply_user(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id != ADMIN_ID:
+        return
+    target_uid = callback.data.split(":", 1)[1]
+    await state.update_data(reply_uid=target_uid)
+    await state.set_state(States.admin_reply_user)
+    await callback.message.answer(f"✍️ پاسخ خود را برای کاربر <code>{target_uid}</code> بنویسید:")
+    await callback.answer()
+
+
+@dp.message(States.admin_reply_user)
+async def send_reply_to_user(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    try:
+        await bot.send_message(
+            int(data["reply_uid"]),
+            f"📩 <b>پاسخ پشتیبانی EmiX.VI:</b>\n\n{html.escape(message.text or '')}",
+        )
+        await message.answer("✅ پاسخ برای کاربر ارسال شد.")
+    except Exception:
+        await message.answer("❌ ارسال پاسخ ناموفق بود (احتمالاً کاربر ربات را بلاک کرده است).")
+    await state.clear()
+
+
+# ================= مدیریت خودروها و عکس مکان اسپاون در پنل ادمین =================
+@dp.callback_query(F.data == "adm_veh_menu")
+async def adm_veh_menu(callback: types.CallbackQuery):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    rows = [[btn("➕ افزودن ماشین / موتور جدید", callback_data="adm_v_add", style="success")]]
+    for vid, v in DB["vehicles"].items():
+        rows.append([btn(f"🗑 حذف {v['name']}", callback_data=f"adm_v_del:{vid}", style="danger")])
+    rows.append([btn("🔙 بازگشت به پنل اصلی", callback_data="adm_home")])
+    await callback.message.edit_text(
+        "🚘 <b>مدیریت وسایل نقلیه و مکان اسپاون</b>\n\nمی‌توانید خودروی جدید با عکس ماشین و عکس مکان روی نقشه اضافه یا حذف کنید:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("adm_v_del:"))
+async def adm_v_delete(callback: types.CallbackQuery):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    vid = callback.data.split(":", 1)[1]
+    DB["vehicles"].pop(vid, None)
+    save_db()
+    await callback.answer("🗑 حذف شد.")
+    await adm_veh_menu(callback)
+
+
+@dp.callback_query(F.data == "adm_v_add")
+async def adm_v_add_start(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    await state.set_state(States.admin_v_name)
+    await callback.message.answer("1️⃣ نام ماشین یا موتور را بنویسید (مثلاً <code>Grotti Cheetah</code>):", reply_markup=cancel_kb())
+    await callback.answer()
+
+
+@dp.message(States.admin_v_name, F.text)
+async def adm_v_step_name(message: types.Message, state: FSMContext):
+    await state.update_data(v_name=message.text.strip())
+    await state.set_state(States.admin_v_cat)
+    await message.answer("2️⃣ دسته‌بندی را بنویسید (مثلاً <code>سوپراسپرت</code>):")
+
+
+@dp.message(States.admin_v_cat, F.text)
+async def adm_v_step_cat(message: types.Message, state: FSMContext):
+    await state.update_data(v_cat=message.text.strip())
+    await state.set_state(States.admin_v_speed)
+    await message.answer("3️⃣ حداکثر سرعت را بنویسید (مثلاً <code>340 km/h</code>):")
+
+
+@dp.message(States.admin_v_speed, F.text)
+async def adm_v_step_speed(message: types.Message, state: FSMContext):
+    await state.update_data(v_speed=message.text.strip())
+    await state.set_state(States.admin_v_loc_text)
+    await message.answer("4️⃣ آدرس متنی محل اسپاون را بنویسید:")
+
+
+@dp.message(States.admin_v_loc_text, F.text)
+async def adm_v_step_loctext(message: types.Message, state: FSMContext):
+    await state.update_data(v_loc_text=message.text.strip())
+    await state.set_state(States.admin_v_car_photo)
+    await message.answer("5️⃣ حالا <b>عکس خود ماشین</b> را بفرستید:")
+
+
+@dp.message(States.admin_v_car_photo, F.photo)
+async def adm_v_step_carphoto(message: types.Message, state: FSMContext):
+    await state.update_data(v_car_photo=message.photo[-1].file_id)
+    await state.set_state(States.admin_v_map_photo)
+    await message.answer("6️⃣ حالا <b>عکس مکان اسپاون روی نقشه</b> را بفرستید:")
+
+
+@dp.message(States.admin_v_map_photo, F.photo)
+async def adm_v_step_mapphoto(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    vid = f"v_{int(datetime.now().timestamp())}"
+    DB["vehicles"][vid] = {
+        "name": data["v_name"],
+        "category": data["v_cat"],
+        "speed": data["v_speed"],
+        "location_text": data["v_loc_text"],
+        "car_photo": data["v_car_photo"],
+        "map_photo": message.photo[-1].file_id,
+        "query": "",
+    }
+    save_db()
+    await state.clear()
+    await message.answer(
+        f"✅ خودروی <b>{html.escape(data['v_name'])}</b> به همراه عکس ماشین و عکس مکان اسپاون ذخیره شد!",
+        reply_markup=admin_dashboard_kb(),
+    )
+
+
+# ================= مدیریت چیت‌ها در پنل ادمین =================
+@dp.callback_query(F.data == "adm_cheat_menu")
+async def adm_cheat_menu(callback: types.CallbackQuery):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    rows = [[btn("➕ افزودن کد تقلب جدید", callback_data="adm_c_add", style="success")]]
+    for c in DB["cheats"]:
+        rows.append([btn(f"🗑 [{c['platform']}] {c['title']}", callback_data=f"adm_c_del:{c['id']}", style="danger")])
+    rows.append([btn("🔙 بازگشت به پنل اصلی", callback_data="adm_home")])
+    await callback.message.edit_text(
+        "🎮 <b>مدیریت کد تقلب‌ها</b>", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("adm_c_del:"))
+async def adm_c_delete(callback: types.CallbackQuery):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    cid = callback.data.split(":", 1)[1]
+    DB["cheats"] = [c for c in DB["cheats"] if c["id"] != cid]
+    save_db()
+    await callback.answer("🗑 حذف شد.")
+    await adm_cheat_menu(callback)
+
+
+@dp.callback_query(F.data == "adm_c_add")
+async def adm_c_add_start(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    await state.set_state(States.admin_c_platform)
+    await callback.message.answer("پلتفرم را بنویسید (<code>PS5</code> یا <code>Xbox</code>):", reply_markup=cancel_kb())
+    await callback.answer()
+
+
+@dp.message(States.admin_c_platform, F.text)
+async def adm_c_plat(message: types.Message, state: FSMContext):
+    await state.update_data(c_plat=message.text.strip())
+    await state.set_state(States.admin_c_title)
+    await message.answer("عنوان کد تقلب را بنویسید (مثلاً <code>نامرئی شدن</code>):")
+
+
+@dp.message(States.admin_c_title, F.text)
+async def adm_c_title(message: types.Message, state: FSMContext):
+    await state.update_data(c_title=message.text.strip())
+    await state.set_state(States.admin_c_code)
+    await message.answer("دکمه‌ها یا کد تقلب را بنویسید:")
+
+
+@dp.message(States.admin_c_code, F.text)
+async def adm_c_code(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    DB["cheats"].append(
+        {
+            "id": f"c_{int(datetime.now().timestamp())}",
+            "platform": data["c_plat"],
+            "title": data["c_title"],
+            "code": message.text.strip(),
+        }
+    )
+    save_db()
+    await state.clear()
+    await message.answer("✅ کد تقلب جدید اضافه شد!", reply_markup=admin_dashboard_kb())
+
+
+# ================= مدیریت دکمه‌های آموزش در پنل ادمین =================
+@dp.callback_query(F.data == "adm_tut_menu")
+async def adm_tut_menu(callback: types.CallbackQuery):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    rows = [[btn("➕ افزودن دکمه آموزش جدید", callback_data="adm_t_add", style="success")]]
+    for t in DB["tutorials"]:
+        rows.append([btn(f"🗑 {t['title']}", callback_data=f"adm_t_del:{t['id']}", style="danger")])
+    rows.append([btn("🔙 بازگشت به پنل اصلی", callback_data="adm_home")])
+    await callback.message.edit_text(
+        "🎓 <b>مدیریت دکمه‌های آموزش بازی</b>\n\nمی‌توانید دکمه‌های جدید بسازید و به هر کدام ویدیو یا لینک وصل کنید:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("adm_t_del:"))
+async def adm_t_delete(callback: types.CallbackQuery):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    tid = callback.data.split(":", 1)[1]
+    DB["tutorials"] = [t for t in DB["tutorials"] if t["id"] != tid]
+    save_db()
+    await callback.answer("🗑 حذف شد.")
+    await adm_tut_menu(callback)
+
+
+@dp.callback_query(F.data == "adm_t_add")
+async def adm_t_add_start(callback: types.CallbackQuery, state: FSMContext):
+    if not is_admin_ready(callback.from_user.id):
+        return
+    await state.set_state(States.admin_t_title)
+    await callback.message.answer("1️⃣ متن دکمه آموزش را بنویسید (مثلاً <code>🎬 آموزش کامل گاراژها</code>):", reply_markup=cancel_kb())
+    await callback.answer()
+
+
+@dp.message(States.admin_t_title, F.text)
+async def adm_t_step_title(message: types.Message, state: FSMContext):
+    await state.update_data(t_title=message.text.strip())
+    await state.set_state(States.admin_t_desc)
+    await message.answer("2️⃣ توضیح کوتاه زیر ویدیو را بنویسید:")
+
+
+@dp.message(States.admin_t_desc, F.text)
+async def adm_t_step_desc(message: types.Message, state: FSMContext):
+    await state.update_data(t_desc=message.text.strip())
+    await state.set_state(States.admin_t_media)
+    await message.answer("3️⃣ حالا <b>ویدیوی آموزشی</b> را آپلود کنید یا <b>لینک آموزش</b> (https://...) را بفرستید:")
+
+
+@dp.message(States.admin_t_media)
+async def adm_t_step_media(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    if message.video:
+        m_type = "video"
+        m_content = message.video.file_id
+    elif message.text and message.text.strip().startswith("http"):
+        m_type = "link"
+        m_content = message.text.strip()
+    else:
+        await message.answer("⚠️ لطفاً یک فایل ویدیو ارسال کنید یا یک لینک معتبر با http/https بفرستید:")
+        return
+
+    DB["tutorials"].append(
+        {
+            "id": f"t_{int(datetime.now().timestamp())}",
+            "title": data["t_title"],
+            "desc": data["t_desc"],
+            "type": m_type,
+            "content": m_content,
+        }
+    )
+    save_db()
+    await state.clear()
+    await message.answer("✅ دکمه آموزش جدید ساخته شد!", reply_markup=admin_dashboard_kb())
+
+
+# ================= وب‌سرور زنده نگه داشتن ربات روی Render =================
+async def health_check(request: web.Request) -> web.Response:
+    return web.Response(text="EmiX.VI Bot is alive!")
+
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 8080))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
+
+async def main():
+    await restore_db_from_telegram()
+    await start_web_server()
+    asyncio.create_task(daily_news_scheduler())
+    await bot.delete_webhook(drop_pending_updates=True)
+    print("EmiX.VI Bot is running...")
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

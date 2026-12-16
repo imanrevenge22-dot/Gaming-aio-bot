@@ -1020,7 +1020,7 @@ async def admin_approve_sub(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_rej")
 async def admin_reject_sub(callback: types.CallbackQuery):
-    if (callback.from_user.username or "").lower() != ADMIN_USERNAME:
+    if not is_admin_ready(callback.from_user.id):
         return
     await callback.message.delete()
     await callback.answer("حذف شد.")
@@ -1333,10 +1333,11 @@ async def adm_home_cb(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "adm_lock")
 async def adm_lock_cb(callback: types.CallbackQuery, state: FSMContext):
-    global ADMIN_AUTHENTICATED
-    if (callback.from_user.username or "").lower() != ADMIN_USERNAME:
+    global ADMIN_AUTHENTICATED, ADMIN_AUTH_USER_ID
+    if not is_admin_ready(callback.from_user.id):
         return
     ADMIN_AUTHENTICATED = False
+    ADMIN_AUTH_USER_ID = None
     await state.clear()
     await callback.message.edit_text("🔒 پنل مدیریت قفل شد. برای ورود مجدد /panel را بزنید.")
     await callback.answer()
@@ -1344,7 +1345,7 @@ async def adm_lock_cb(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("adm_tog:"))
 async def adm_toggle_setting(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     key = callback.data.split(":", 1)[1]
     DB["settings"][key] = not DB["settings"].get(key, False)
@@ -1355,7 +1356,7 @@ async def adm_toggle_setting(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_news_now")
 async def adm_trigger_news_now(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     await callback.answer("⏳ در حال دریافت و ترجمه خبر...", show_alert=False)
     res = await fetch_and_post_persian_news(force=True)
@@ -1364,7 +1365,7 @@ async def adm_trigger_news_now(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_ask:"))
 async def adm_ask_input(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     action = callback.data.split(":", 1)[1]
     mapping = {
@@ -1477,7 +1478,7 @@ async def send_reply_to_user(message: types.Message, state: FSMContext):
 # ================= مدیریت خودروها و عکس مکان اسپاون در پنل ادمین =================
 @dp.callback_query(F.data == "adm_veh_menu")
 async def adm_veh_menu(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     rows = [[btn("➕ افزودن ماشین / موتور جدید", callback_data="adm_v_add", style="success")]]
     for vid, v in DB["vehicles"].items():
@@ -1492,7 +1493,7 @@ async def adm_veh_menu(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_v_del:"))
 async def adm_v_delete(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     vid = callback.data.split(":", 1)[1]
     DB["vehicles"].pop(vid, None)
@@ -1503,7 +1504,7 @@ async def adm_v_delete(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_v_add")
 async def adm_v_add_start(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     await state.set_state(States.admin_v_name)
     await callback.message.answer("1️⃣ نام ماشین یا موتور را بنویسید (مثلاً <code>Grotti Cheetah</code>):", reply_markup=cancel_kb())
@@ -1569,7 +1570,7 @@ async def adm_v_step_mapphoto(message: types.Message, state: FSMContext):
 # ================= مدیریت چیت‌ها در پنل ادمین =================
 @dp.callback_query(F.data == "adm_cheat_menu")
 async def adm_cheat_menu(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     rows = [[btn("➕ افزودن کد تقلب جدید", callback_data="adm_c_add", style="success")]]
     for c in DB["cheats"]:
@@ -1583,7 +1584,7 @@ async def adm_cheat_menu(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_c_del:"))
 async def adm_c_delete(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     cid = callback.data.split(":", 1)[1]
     DB["cheats"] = [c for c in DB["cheats"] if c["id"] != cid]
@@ -1594,7 +1595,7 @@ async def adm_c_delete(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_c_add")
 async def adm_c_add_start(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     await state.set_state(States.admin_c_platform)
     await callback.message.answer("پلتفرم را بنویسید (<code>PS5</code> یا <code>Xbox</code>):", reply_markup=cancel_kb())
@@ -1634,7 +1635,7 @@ async def adm_c_code(message: types.Message, state: FSMContext):
 # ================= مدیریت دکمه‌های آموزش در پنل ادمین =================
 @dp.callback_query(F.data == "adm_tut_menu")
 async def adm_tut_menu(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     rows = [[btn("➕ افزودن دکمه آموزش جدید", callback_data="adm_t_add", style="success")]]
     for t in DB["tutorials"]:
@@ -1649,7 +1650,7 @@ async def adm_tut_menu(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("adm_t_del:"))
 async def adm_t_delete(callback: types.CallbackQuery):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     tid = callback.data.split(":", 1)[1]
     DB["tutorials"] = [t for t in DB["tutorials"] if t["id"] != tid]
@@ -1660,7 +1661,7 @@ async def adm_t_delete(callback: types.CallbackQuery):
 
 @dp.callback_query(F.data == "adm_t_add")
 async def adm_t_add_start(callback: types.CallbackQuery, state: FSMContext):
-    if not is_admin_ready(callback.from_user.username or ""):
+    if not is_admin_ready(callback.from_user.id):
         return
     await state.set_state(States.admin_t_title)
     await callback.message.answer("1️⃣ متن دکمه آموزش را بنویسید (مثلاً <code>🎬 آموزش کامل گاراژها</code>):", reply_markup=cancel_kb())

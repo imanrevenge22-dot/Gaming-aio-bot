@@ -32,7 +32,7 @@ from aiogram.types import (
 
 # ================= تنظیمات اولیه (قابل تغییر در Render یا همینجا) =================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "emixadmin").strip().lstrip("@").lower()
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "imanxbnd").strip().lstrip("@").lower()
 ADMIN_PANEL_CMD = "panel"
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 ADMIN_CHAT_ID = None
@@ -401,7 +401,7 @@ class SecurityMiddleware(BaseMiddleware):
         # اجازه عبور دستور ورود و مراحل احراز هویت پنل از محدودیت‌های عمومی
         if isinstance(event, types.Message) and event.text:
             command = event.text.split(maxsplit=1)[0].split("@")[0]
-            if command == "/panel":
+            if command == "/panel" or event.text.strip().casefold() in {"پنل", "پنل مدیریت"}:
                 return await handler(event, data)
         if user.id == ADMIN_AUTH_USER_ID:
             return await handler(event, data)
@@ -1365,6 +1365,7 @@ def admin_dashboard_kb() -> InlineKeyboardMarkup:
     )
 
 
+@dp.message(F.text.in_({"پنل", "پنل مدیریت"}))
 @dp.message(Command(ADMIN_PANEL_CMD))
 async def cmd_admin_entry(message: types.Message, state: FSMContext):
     await state.clear()

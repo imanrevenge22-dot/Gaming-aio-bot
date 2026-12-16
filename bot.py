@@ -1411,8 +1411,11 @@ async def fetch_and_post_persian_news(force: bool = False) -> str:
                 if item["url"] not in seen:
                     candidates.append(item)
 
-        initialized.extend(x for x in first_time_sources if x not in initialized)
-        if first_time_sources:
+        if not force:
+            # تمام منابع در اولین اجرای موفق ثبت شوند؛ حتی اگر فعلاً خبر GTA VI نداشته باشند.
+            all_source_ids = ["rockstar"] + [source["id"] for source in NEWS_RSS_SOURCES]
+            initialized.extend(x for x in all_source_ids if x not in initialized)
+        if first_time_sources or (not force and initialized):
             save_db()
 
         if not candidates:

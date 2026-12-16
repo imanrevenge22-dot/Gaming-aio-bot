@@ -35,6 +35,7 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 ADMIN_CHAT_ID = None
 ADMIN_AUTH_USER_ID = None
 ADMIN_LOGIN_ATTEMPTS = {}
+ADMIN_LOGIN_PENDING = set()
 
 # اختیاری: آیدی عددی یک کانال خصوصی (مثلاً -1001234567890) برای بکاپ خودکار دیتابیس در Render رایگان
 DB_CHANNEL_ID = os.getenv("DB_CHANNEL_ID", "").strip()
@@ -394,7 +395,15 @@ class SecurityMiddleware(BaseMiddleware):
         register_user(user)
         uid = str(user.id)
 
-        # ادمین از همه محدودیت‌ها معاف است
+        # اجازه عبور دستور ورود و مراحل احراز هویت پنل از محدودیت‌های عمومی
+        if isinstance(event, types.Message) and event.text:
+            command = event.text.split(maxsplit=1)[0].split("@")[0]
+            if command == "/panel":
+                return await handler(event, data)
+        if user.id in ADMIN_LOGIN_PENDING or user.id == ADMIN_AUTH_USER_ID:
+            return await handler(event, data)
+
+        # حساب تلگرام تعیین‌شده برای مدیریت از محدودیت‌های عمومی معاف است
         if (user.username or "").lower() == ADMIN_USERNAME:
             return await handler(event, data)
 
@@ -1279,8 +1288,12 @@ async def cmd_admin_entry(message: types.Message, state: FSMContext):
     if ADMIN_AUTHENTICATED and ADMIN_AUTH_USER_ID == message.from_user.id:
         await message.answer(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
         return
+    if not ADMIN_PASSWORD:
+        await message.answer("⚠️ رمز مدیریت در تنظیمات Render ثبت نشده است. ابتدا متغیر ADMIN_PASSWORD را تنظیم کنید.")
+        return
+    ADMIN_LOGIN_PENDING.add(message.from_user.id)
     await state.set_state(States.admin_username)
-    await message.answer("🔐 <b>ورود به پنل مدیریت</b>\\n\\nلطفاً نام کاربری مدیریت را وارد کنید:")
+    await message.answer("🔐 <b>ورود به پنل مدیریت</b>\n\nلطفاً نام کاربری مدیریت را وارد کنید:")
 
 @dp.message(States.admin_username, F.text)
 async def verify_admin_username(message: types.Message, state: FSMContext):
@@ -1292,6 +1305,7 @@ async def verify_admin_username(message: types.Message, state: FSMContext):
         await state.set_state(States.admin_password)
         await message.answer("✅ نام کاربری تأیید شد. حالا رمز عبور را وارد کنید:")
     else:
+        ADMIN_LOGIN_PENDING.discard(message.from_user.id)
         await state.clear()
         await message.answer("❌ نام کاربری اشتباه است. دوباره /panel را بزنید.")
 
@@ -1304,11 +1318,13 @@ async def verify_admin_password(message: types.Message, state: FSMContext):
         pass
     attempts = ADMIN_LOGIN_ATTEMPTS.get(message.from_user.id, 0)
     if attempts >= 5:
+        ADMIN_LOGIN_PENDING.discard(message.from_user.id)
         await state.clear()
-        await message.answer("⛔ تلاش‌های ورود بیش از حد بود. بعداً دوباره امتحان کنید.")
+        await message.answer("⛔ تلاش‌های ورود بیش از حد بود. بعداً دوباره /panel را بزنید.")
         return
     if message.text.strip() == ADMIN_PASSWORD and ADMIN_PASSWORD:
         ADMIN_LOGIN_ATTEMPTS.pop(message.from_user.id, None)
+        ADMIN_LOGIN_PENDING.discard(message.from_user.id)
         ADMIN_AUTHENTICATED = True
         ADMIN_AUTH_USER_ID = message.from_user.id
         ADMIN_CHAT_ID = message.chat.id
@@ -1316,7 +1332,12 @@ async def verify_admin_password(message: types.Message, state: FSMContext):
         await message.answer(admin_dashboard_text(), reply_markup=admin_dashboard_kb())
     else:
         ADMIN_LOGIN_ATTEMPTS[message.from_user.id] = attempts + 1
-        await message.answer("❌ رمز عبور اشتباه است! دوباره تلاش کنید:")
+        if ADMIN_LOGIN_ATTEMPTS[message.from_user.id] >= 5:
+            ADMIN_LOGIN_PENDING.discard(message.from_user.id)
+            await state.clear()
+            await message.answer("⛔ تلاش‌های ورود بیش از حد بود. برای شروع دوباره /panel را بزنید.")
+        else:
+            await message.answer("❌ رمز عبور اشتباه است! دوباره تلاش کنید:")
 
 def is_admin_ready(user_id: int) -> bool:
     return ADMIN_AUTHENTICATED and user_id == ADMIN_AUTH_USER_ID
@@ -1452,7 +1473,7 @@ async def run_broadcast(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("adm_reply:"))
 async def start_reply_user(callback: types.CallbackQuery, state: FSMContext):
-    if (callback.from_user.username or "").lower() != ADMIN_USERNAME:
+    if not is_admin_ready(callback.from_user.id):
         return
     target_uid = callback.data.split(":", 1)[1]
     await state.update_data(reply_uid=target_uid)
@@ -1463,6 +1484,9 @@ async def start_reply_user(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.message(States.admin_reply_user)
 async def send_reply_to_user(message: types.Message, state: FSMContext):
+    if not is_admin_ready(message.from_user.id):
+        await state.clear()
+        return
     data = await state.get_data()
     try:
         await bot.send_message(
@@ -1725,8 +1749,8 @@ async def start_web_server():
 
 
 async def main():
-    if not BOT_TOKEN or not ADMIN_USERNAME or not ADMIN_PASSWORD:
-        raise RuntimeError("Set BOT_TOKEN, ADMIN_USERNAME and ADMIN_PASSWORD in the Render environment variables.")
+    if not BOT_TOKEN:
+        raise RuntimeError("Set BOT_TOKEN in the Render environment variables.")
     await restore_db_from_telegram()
     await start_web_server()
     asyncio.create_task(daily_news_scheduler())

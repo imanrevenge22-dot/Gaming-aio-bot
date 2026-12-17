@@ -343,7 +343,7 @@ async function postGtaNews(env:Env,db:AnyObj,force=false):Promise<string> {
       catch(e){
         translationFallback=true;
         console.error("Gemini unavailable; sending original news:",e);
-        translated="عنوان اصلی: "+String(item.title||"")+(summary?"\\n\\n"+summary:"")+"\\n\\n⚠️ ترجمه فارسی موقتاً در دسترس نیست؛ متن اصلی خبر را از لینک منبع ببینید.";
+        translated="عنوان اصلی: "+String(item.title||"")+(summary?"\n\n"+summary:"")+"\n\n⚠️ ترجمه فارسی موقتاً در دسترس نیست؛ متن اصلی خبر را از لینک منبع ببینید.";
       }
       const label=item.official?"خبر رسمی":"گزارش رسانه";
       const post="📰 <b>"+label+" GTA VI</b>\n━━━━━━━━━━━━━━━━━━\n"+esc(translated)+(translationFallback?"":"")+"\n\n🗞 منبع: <b>"+esc(item.source_name)+"</b>\n🔗 <a href=\""+esc(item.url)+"\">مشاهده خبر اصلی</a>\n📢 "+esc(channel);

@@ -1,0 +1,7 @@
+name = "emix-vi-bot"
+main = "src/index.ts"
+compatibility_date = "2026-12-17"
+workers_dev = true
+
+[triggers]
+crons = ["0 14 * * *"]

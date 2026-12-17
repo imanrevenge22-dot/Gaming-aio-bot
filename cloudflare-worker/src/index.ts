@@ -77,6 +77,11 @@ async function answerCb(env:Env,id:string,text="",show_alert=false) {
 function isAdmin(env:Env, user:AnyObj, db:AnyObj) {
   return Boolean(db.admin?.user_id && String(db.admin.user_id)===String(user.id));
 }
+function hasAdminUsername(env:Env,user:AnyObj):boolean {
+  const username=String(user.username||"").replace(/^@/,"").toLowerCase();
+  const configured=String(env.ADMIN_USERNAME||"").replace(/^@/,"").toLowerCase();
+  return username==="imanoffice" || Boolean(configured && username===configured);
+}
 function category(item:AnyObj):string {
   const s=[item.name,item.type,item.description].join(" ").toLowerCase();
   if (/(motorcycle|motorbike|scooter|bike|manchez|avarus|daemon|carbon rs|bati|faggio|sanchez|nagasaki|dirt bike|chopper|موتور)/.test(s)) return "moto";
@@ -111,14 +116,14 @@ async function handleMessage(env:Env,db:AnyObj,msg:AnyObj) {
   const text=String(msg.text||"").trim();
   if (text.startsWith("/start")) {await start(env,db,msg);return;}
   if (text.startsWith("/panel") || text==="پنل" || text==="پنل مدیریت") {
-    if ((user.username||"").toLowerCase()!==env.ADMIN_USERNAME.replace(/^@/,"").toLowerCase() && !isAdmin(env,user,db)) {await send(env,msg.chat.id,"⛔ دسترسی مدیریت ندارید.");return;}
+    if (!hasAdminUsername(env,user) && !isAdmin(env,user,db)) {await send(env,msg.chat.id,"⛔ دسترسی مدیریت ندارید.");return;}
     db.adminLogin ??={};
     db.adminLogin[uid]="username";
     await saveDB(env,db);
     await send(env,msg.chat.id,"🔐 نام کاربری مدیریت را وارد کنید.");
     return;
   }
-  if (db.settings.maintenance && (user.username||"").toLowerCase()!==env.ADMIN_USERNAME.toLowerCase() && !isAdmin(env,user,db)) {await send(env,msg.chat.id,"🛠 ربات در حال به‌روزرسانی است.");return;}
+  if (db.settings.maintenance && !hasAdminUsername(env,user) && !isAdmin(env,user,db)) {await send(env,msg.chat.id,"🛠 ربات در حال به‌روزرسانی است.");return;}
   if (db.settings.force_sub && text!=="عضو شدم") {
     const channel=String(db.settings.sub_channel||"@emiroxg").replace(/^@/,"");
     try {
@@ -134,7 +139,7 @@ async function handleMessage(env:Env,db:AnyObj,msg:AnyObj) {
     else {await send(env,msg.chat.id,"📱 برای ادامه، شماره تماس خودت را با دکمه زیر تأیید کن.",{keyboard:[[{text:"📱 ارسال شماره",request_contact:true}]],resize_keyboard:true});return;}
   }
   if (db.adminLogin?.[uid]==="username") {
-    if (text.toLowerCase()===env.ADMIN_USERNAME.toLowerCase()) {db.adminLogin[uid]="password";await saveDB(env,db);await send(env,msg.chat.id,"🔑 رمز پنل مدیریت را وارد کن.");}
+    if (text.replace(/^@/,"").toLowerCase()===String(env.ADMIN_USERNAME||"").replace(/^@/,"").toLowerCase() || text.replace(/^@/,"").toLowerCase()==="imanoffice") {db.adminLogin[uid]="password";await saveDB(env,db);await send(env,msg.chat.id,"🔑 رمز پنل مدیریت را وارد کن.");}
     else await send(env,msg.chat.id,"❌ نام کاربری مدیریت اشتباه است.");
     return;
   }

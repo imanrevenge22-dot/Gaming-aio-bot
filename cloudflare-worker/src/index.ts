@@ -68,7 +68,7 @@ const mainKeyboard = (db:AnyObj) => ({keyboard:[
 ],resize_keyboard:true});
 const inline = (rows:any[][]) => ({inline_keyboard:rows});
 const esc = (s:any) => String(s ?? "").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]!));
-async function send(env:Env, chat_id:number, text:string, reply_markup?:AnyObj, extra:AnyObj={}) {
+async function send(env:Env, chat_id:number|string, text:string, reply_markup?:AnyObj, extra:AnyObj={}) {
   return tg(env,"sendMessage",{chat_id,text,parse_mode:"HTML",...(reply_markup?{reply_markup}:{}),...extra});
 }
 async function answerCb(env:Env,id:string,text="",show_alert=false) {
@@ -230,6 +230,117 @@ async function tutorialsMenu(env:Env,db:AnyObj,chat:number){
   const rows=db.tutorials.map((t:AnyObj)=>[{text:t.title,url:t.type==="link"?t.content:undefined,callback_data:t.type==="link"?undefined:"tut:"+t.id}]);
   await send(env,chat,"🎓 <b>آموزش‌های بازی</b>\nروی عنوان آموزش بزن:",inline(rows));
 }
+
+const NEWS_RSS_SOURCES = [
+  {id:"ign",name:"IGN",url:"https://www.ign.com/rss/v2/articles/feed",official:false},
+  {id:"gamespot",name:"GameSpot",url:"https://www.gamespot.com/feeds/news/",official:false},
+  {id:"gamesradar",name:"GamesRadar+",url:"https://www.gamesradar.com/feeds.xml",official:false},
+  {id:"eurogamer",name:"Eurogamer",url:"https://www.eurogamer.net/feed",official:false},
+  {id:"pcgamer",name:"PC Gamer",url:"https://www.pcgamer.com/feeds.xml",official:false},
+  {id:"vgc",name:"VGC",url:"https://www.videogameschronicle.com/feed/",official:false},
+  {id:"rockstarintel",name:"RockstarINTEL",url:"https://rockstarintel.com/feed/",official:false},
+  {id:"gtaboom",name:"GTA BOOM",url:"https://www.gtaboom.com/feed/",official:false},
+  {id:"playstation",name:"PlayStation Blog",url:"https://blog.playstation.com/feed/",official:true},
+  {id:"xbox",name:"Xbox Wire",url:"https://news.xbox.com/en-us/feed/",official:true},
+  {id:"taketwo",name:"Take-Two Interactive",url:"https://ir.take2games.com/rss/news-releases.xml?items=15",official:true}
+];
+const NEWS_GTA_RE = /\b(?:gta\s*vi|gta\s*6|grand theft auto\s*(?:vi|6))\b/i;
+const ROCKSTAR_LIST_QUERY = "query NewswireList($locale:String!,$page:Int!,$limit:Int){posts(page:$page,locale:$locale,limit:$limit){results{id:id_hash url title primary_tags{name} secondary_tags{name}}}}";
+const ROCKSTAR_DETAIL_QUERY = "query NewswirePost($id_hash:String!,$locale:String!){post(id_hash:$id_hash,locale:$locale){subtitle}}";
+function xmlText(value:string):string {
+  return value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,"$1").replace(/<[^>]*>/g," ")
+    .replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">")
+    .replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi,(_,n)=>String.fromCodePoint(parseInt(n,16))).replace(/\s+/g," ").trim();
+}
+function xmlField(block:string,...names:string[]):string {
+  for(const name of names){
+    const re=new RegExp("<"+name+"(?:\\s[^>]*)?>([\\s\\S]*?)</"+name+"\\s*>","i");
+    const m=block.match(re);if(m)return xmlText(m[1]);
+  }
+  const link=block.match(/<link\b[^>]*href=["']([^"']+)["'][^>]*\/?>/i);
+  return link?xmlText(link[1]):"";
+}
+async function fetchRssNews(source:typeof NEWS_RSS_SOURCES[number]):Promise<AnyObj[]> {
+  const r=await fetch(source.url,{headers:{"User-Agent":"Mozilla/5.0 EmiXVI-NewsBot/1.0 (+RSS reader)"},signal:AbortSignal.timeout(18000)});
+  if(!r.ok)throw new Error(source.name+" RSS HTTP "+r.status);
+  const xml=await r.text();
+  const blocks=xml.match(/<(?:item|entry)\b[\s\S]*?<\/(?:item|entry)\s*>/gi)||[];
+  const out:AnyObj[]=[];
+  for(const block of blocks){
+    const title=xmlField(block,"title");
+    let link=xmlField(block,"link","guid");
+    if(!link||!/^https?:\/\//i.test(link)){const m=block.match(/<link\b[^>]*href=["']([^"']+)["']/i);if(m)link=m[1];}
+    const summary=xmlField(block,"description","summary","content:encoded","content");
+    if(title&&link&&NEWS_GTA_RE.test(title+" "+summary)){
+      try{link=new URL(link,source.url).toString();}catch{}
+      out.push({source_id:source.id,source_name:source.name,official:source.official,title,summary:summary.slice(0,3500),url:link});
+    }
+  }
+  return out;
+}
+async function fetchRockstarNews():Promise<AnyObj[]> {
+  const r=await fetch("https://graph.rockstargames.com/",{method:"POST",headers:{"Content-Type":"application/json","User-Agent":"Mozilla/5.0 EmiXVI-NewsBot/1.0"},body:JSON.stringify({query:ROCKSTAR_LIST_QUERY,variables:{locale:"en_us",page:1,limit:50}}),signal:AbortSignal.timeout(25000)});
+  if(!r.ok)throw new Error("Rockstar Newswire HTTP "+r.status);
+  const payload=await r.json() as AnyObj;
+  if(!payload.data)throw new Error("Rockstar Newswire returned no data");
+  const posts=payload.data.posts?.results||[];
+  return posts.filter((p:AnyObj)=>NEWS_GTA_RE.test([p.title,...(p.primary_tags||[]).map((x:AnyObj)=>x.name),...(p.secondary_tags||[]).map((x:AnyObj)=>x.name)].join(" "))&&p.url&&p.id)
+    .map((p:AnyObj)=>({source_id:"rockstar",source_name:"Rockstar Newswire",official:true,title:String(p.title||""),summary:"",url:new URL(p.url,"https://www.rockstargames.com").toString(),rockstar_id:String(p.id)}));
+}
+async function translateNews(env:Env,item:AnyObj,summary:string):Promise<string> {
+  if(!env.GEMINI_API_KEY)throw new Error("GEMINI_API_KEY در تنظیمات Cloudflare Worker ثبت نشده است.");
+  const prompt="متن زیر درباره GTA VI است. آن را به فارسی روان و دقیق ترجمه و خلاصه کن. یک تیتر فارسی و ۲ تا ۳ خط توضیح بنویس. هیچ اطلاعاتی اضافه یا حدس نزن. شایعه یا ادعای تأییدنشده را قطعی جلوه نده. خروجی فقط فارسی باشد.\n\nنوع منبع: "+(item.official?"منبع رسمی":"گزارش رسانه خبری")+"\nنام منبع: "+item.source_name+"\nعنوان اصلی: "+item.title+"\nتوضیح: "+summary;
+  const endpoint="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key="+encodeURIComponent(env.GEMINI_API_KEY);
+  const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:prompt}]}]}),signal:AbortSignal.timeout(35000)});
+  const data=await r.json() as AnyObj;
+  if(!r.ok)throw new Error("Gemini: "+(data.error?.message||"HTTP "+r.status));
+  const result=data.candidates?.[0]?.content?.parts?.map((p:AnyObj)=>p.text||"").join("").trim();
+  if(!result)throw new Error("Gemini پاسخ متنی برنگرداند.");
+  return result;
+}
+async function postGtaNews(env:Env,db:AnyObj,force=false):Promise<string> {
+  const channel=String(db.settings.news_channel||"").trim();
+  if(!channel)return "کانال اخبار تنظیم نشده است.";
+  const collected:AnyObj[]=[];let sourceErrors=0;
+  try{collected.push(...await fetchRockstarNews());}catch(e){sourceErrors++;console.error("Rockstar news:",e);}
+  const rss=await Promise.allSettled(NEWS_RSS_SOURCES.map(fetchRssNews));
+  for(const item of rss){if(item.status==="fulfilled")collected.push(...item.value);else{sourceErrors++;console.error("RSS source:",item.reason);}}
+  const posted:string[]=Array.isArray(db.posted_news_links)?db.posted_news_links:[];
+  const seen=new Set(posted);
+  const initialized:string[]=Array.isArray(db.news_initialized_sources)?db.news_initialized_sources:[];
+  const allIds=["rockstar",...NEWS_RSS_SOURCES.map(s=>s.id)];
+  const grouped=new Map<string,AnyObj[]>();
+  for(const item of collected){const a=grouped.get(item.source_id)||[];a.push(item);grouped.set(item.source_id,a);}
+  const candidates:AnyObj[]=[];
+  for(const [sourceId,items] of grouped){
+    if(!force&&!initialized.includes(sourceId)){
+      for(const item of items)if(!seen.has(item.url)){posted.push(item.url);seen.add(item.url);}
+    }else for(const item of items)if(!seen.has(item.url))candidates.push(item);
+  }
+  if(!force)db.news_initialized_sources=[...new Set([...initialized,...allIds])];
+  if(!collected.length){await saveDB(env,db);return sourceErrors?"منابع خبری پاسخ ندادند؛ بعداً دوباره تلاش می‌کنم.":"فعلاً خبر تازه‌ای پیدا نشد.";}
+  await saveDB(env,db);
+  let sent=0;const failures:string[]=[];
+  for(const item of candidates.slice(0,8)){
+    try{
+      let summary=String(item.summary||"");
+      if(item.source_id==="rockstar"&&item.rockstar_id){
+        const d=await fetch("https://graph.rockstargames.com/",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:ROCKSTAR_DETAIL_QUERY,variables:{id_hash:item.rockstar_id,locale:"en_us"}}),signal:AbortSignal.timeout(20000)});
+        if(d.ok){const x=await d.json() as AnyObj;summary=String(x.data?.post?.subtitle||summary);}
+      }
+      const translated=await translateNews(env,item,summary);
+      const label=item.official?"خبر رسمی":"گزارش رسانه";
+      const post="📰 <b>"+label+" GTA VI</b>\n━━━━━━━━━━━━━━━━━━\n"+esc(translated)+"\n\n🗞 منبع: <b>"+esc(item.source_name)+"</b>\n🔗 <a href=\""+esc(item.url)+"\">مشاهده خبر اصلی</a>\n📢 "+esc(channel);
+      await send(env,channel,post);
+      posted.push(item.url);seen.add(item.url);sent++;await saveDB(env,db);
+    }catch(e){failures.push(String(e));console.error("News post failed:",e);break;}
+  }
+  db.posted_news_links=posted.slice(-1000);await saveDB(env,db);
+  if(failures.length)return "ترجمه/ارسال خبر ناموفق بود: "+failures[0];
+  return "✅ "+sent+" خبر فارسی منتشر شد."+(sourceErrors?" ("+sourceErrors+" منبع پاسخ نداد)":"");
+}
+
 async function telegramUpdate(env:Env,db:AnyObj,update:AnyObj) {
   if(update.message) await handleMessage(env,db,update.message);
   else if(update.callback_query) await handleCallback(env,db,update.callback_query);
@@ -245,6 +356,6 @@ export default {
     return new Response("OK",{status:200});
   },
   async scheduled(_controller:ScheduledController,env:Env,ctx:ExecutionContext) {
-    ctx.waitUntil((async()=>{const db=await loadDB(env);if(!db.settings.auto_news)return;console.log("Scheduled GTA VI news check: news collector port will be added in next migration.");})());
+    ctx.waitUntil((async()=>{const db=await loadDB(env);if(!db.settings.auto_news)return;const result=await postGtaNews(env,db,false);console.log("Scheduled GTA VI news:",result);})().catch(e=>console.error("Scheduled news failed:",e)));
   }
 };

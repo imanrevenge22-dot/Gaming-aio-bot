@@ -1305,7 +1305,7 @@ async def translate_news_to_persian(
 ) -> str:
     if not GEMINI_API_KEY:
         raise RuntimeError("کلید GEMINI_API_KEY در Environment رندر تنظیم نشده است.")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
     source_type = "منبع رسمی" if official else "گزارش رسانه خبری"
     prompt = (
         "متن زیر درباره GTA VI است. آن را به فارسی روان و دقیق ترجمه و خلاصه کن. "

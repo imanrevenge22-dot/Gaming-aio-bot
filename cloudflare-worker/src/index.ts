@@ -210,7 +210,7 @@ async function adminStats(env:Env,db:AnyObj,chat:number) {
   const days:string[]=[];
   for(let i=6;i>=0;i--){const d=new Date(now);d.setUTCHours(0,0,0,0);d.setUTCDate(d.getUTCDate()-i);const next=d.getTime()+86400000;const n=users.filter(u=>stamp(u.registered_at)>=d.getTime()&&stamp(u.registered_at)<next).length;days.push("▫️ "+d.toLocaleDateString("fa-IR",{timeZone:"UTC",weekday:"short",day:"numeric"})+": <b>"+n+"</b>");}
   const known=users.filter(u=>stamp(u.registered_at)>0).length;
-  const text="📊 <b>آمار کاربران EmiX.VI</b>\n━━━━━━━━━━━━━━━━━━\n👥 کل کاربران ثبت‌شده: <b>"+users.length+"</b>\n🟢 فعال امروز: <b>"+activeToday+"</b>\n🟢 فعال در ۷ روز اخیر: <b>"+activeWeek+"</b>\n\n🆕 عضو جدید امروز: <b>"+newToday+"</b>\n🆕 عضو جدید در ۷ روز اخیر: <b>"+newWeek+"</b>\n\n📈 <b>روند ثبت‌نام ۷ روز اخیر</b>\n"+days.join("\n")+"\n\nℹ️ تاریخ عضویت برای "+known+" کاربر از زمان فعال‌شدن آمار ثبت شده؛ کاربران قدیمی ممکن است تاریخ عضویت تاریخی نداشته باشند.";
+  const text="📊 <b>آمار کاربران EmiX.VI</b>\n━━━━━━━━━━━━━━━━━━\n👥 کل کاربران ثبت‌شده: <b>"+users.length+"</b>\n🟢 فعال امروز: <b>"+activeToday+"</b>\n🟢 فعال در ۷ روز اخیر: <b>"+activeWeek+"</b>\n🟢 فعال در ماه جاری: <b>"+activeMonth+"</b>\n\n🆕 عضو جدید امروز: <b>"+newToday+"</b>\n🆕 عضو جدید در ۷ روز اخیر: <b>"+newWeek+"</b>\n🆕 عضو جدید در ماه جاری: <b>"+newMonth+"</b>\n\n📈 <b>روند ثبت‌نام ۷ روز اخیر</b>\n"+days.join("\n")+"\n\nℹ️ تاریخ عضویت برای "+known+" کاربر از زمان فعال‌شدن آمار ثبت شده؛ کاربران قدیمی ممکن است تاریخ عضویت تاریخی نداشته باشند.";
   await send(env,chat,text,inline([[{text:"🔄 به‌روزرسانی آمار",callback_data:"adm_stats"},{text:"🔙 بازگشت به پنل",callback_data:"adm_home"}]]));
 }
 async function adminUsers(env:Env,db:AnyObj,chat:number,page=0) {

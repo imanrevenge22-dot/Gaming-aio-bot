@@ -283,16 +283,16 @@ function xmlField(block:string,...names:string[]):string {
   return link?xmlText(link[1]):"";
 }
 function rawXmlField(block:string,...names:string[]):string {
-  for(const name of names){const re=new RegExp("<"+name+"(?:\\s[^>]*)?>([\\s\\S]*?)</"+name+"\\s*>","i");const m=block.match(re);if(m)return m[1].replace(/^<!\\[CDATA\\[/,"").replace(/\\]\\]>$/,"").trim();}
+  for(const name of names){const re=new RegExp("<"+name+"(?:\\s[^>]*)?>([\\s\\S]*?)</"+name+"\\s*>","i");const m=block.match(re);if(m)return m[1].replace(/^<!\[CDATA\[/,"").replace(/\]\]>$/,"").trim();}
   return "";
 }
 function htmlText(value:string):string {
-  return xmlText(value.replace(/<(script|style|svg|noscript|nav|footer|header|form)\\b[\\s\\S]*?<\\/\\1>/gi," ")
-    .replace(/<\\/(p|div|section|article|h[1-6]|li|br|blockquote)>/gi,"\\n")
-    .replace(/<br\\s*\\/?\\s*>/gi,"\\n"));
+  return xmlText(value.replace(/<(script|style|svg|noscript|nav|footer|header|form)\b[\s\S]*?<\/\1>/gi," ")
+    .replace(/<\/(p|div|section|article|h[1-6]|li|br|blockquote)>/gi,"\n")
+    .replace(/<br\s*\/?\s*>/gi,"\n"));
 }
 function metaValue(source:string,key:string):string {
-  const tags=source.match(/<meta\\b[^>]*>/gi)||[];
+  const tags=source.match(/<meta\b[^>]*>/gi)||[];
   for(const tag of tags){const prop=tag.match(/(?:property|name)=["']([^"']+)["']/i)?.[1];if(prop?.toLowerCase()!==key.toLowerCase())continue;return tag.match(/content=["']([^"']+)["']/i)?.[1]||"";}
   return "";
 }
@@ -300,10 +300,10 @@ async function fetchFullArticle(url:string,fallbackImage=""):Promise<AnyObj> {
   const r=await fetch(url,{headers:{"User-Agent":"Mozilla/5.0 (compatible; EmiXVI-NewsBot/1.0)","Accept":"text/html,application/xhtml+xml"},redirect:"follow",signal:AbortSignal.timeout(25000)});
   if(!r.ok)throw new Error("Article page HTTP "+r.status);
   const html=await r.text();
-  let section=html.match(/<article\\b[^>]*>([\\s\\S]*?)<\\/article>/i)?.[1]||html.match(/<main\\b[^>]*>([\\s\\S]*?)<\\/main>/i)?.[1]||"";
-  if(!section){const body=html.match(/<body\\b[^>]*>([\\s\\S]*?)<\\/body>/i);section=body?.[1]||"";}
-  let body=htmlText(section).replace(/\\n[ \\t]+/g,"\\n").replace(/\\n{3,}/g,"\\n\\n").trim();
-  if(body.length<240){const jsonBody=html.match(/"articleBody"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"/i);if(jsonBody){try{body=htmlText(JSON.parse('"'+jsonBody[1]+'"'));}catch{}}}
+  let section=html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1]||html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1]||"";
+  if(!section){const body=html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);section=body?.[1]||"";}
+  let body=htmlText(section).replace(/\n[ \t]+/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+  if(body.length<240){const jsonBody=html.match(/"articleBody"\s*:\s*"((?:\\.|[^"\\])*)"/i);if(jsonBody){try{body=htmlText(JSON.parse('"'+jsonBody[1]+'"'));}catch{}}}
   const image=metaValue(html,"og:image")||metaValue(html,"twitter:image")||metaValue(html,"twitter:image:src")||fallbackImage;
   let imageUrl="";try{imageUrl=image?new URL(image,url).toString():"";}catch{}
   const description=htmlText(metaValue(html,"og:description")||metaValue(html,"description")||"");
@@ -323,13 +323,13 @@ async function fetchRssNews(source:typeof NEWS_RSS_SOURCES[number]):Promise<AnyO
     if(!link||!/^https?:\/\//i.test(link)){const m=block.match(/<link\b[^>]*href=["']([^"']+)["']/i);if(m)link=m[1];}
     const rawSummary=rawXmlField(block,"content:encoded","content","description","summary");
     const summary=htmlText(rawSummary).slice(0,9000);
-    const imageMatch=(rawSummary+" "+block).match(/<(?:img|media:content|media:thumbnail|enclosure)\\b[^>]*(?:src|url)=["']([^"']+)["']/i);
+    const imageMatch=(rawSummary+" "+block).match(/<(?:img|media:content|media:thumbnail|enclosure)\b[^>]*(?:src|url)=["']([^"']+)["']/i);
     if(title&&link&&NEWS_GTA_RE.test(title+" "+summary)){
       try{link=new URL(link,source.url).toString();}catch{}
       out.push({source_id:source.id,source_name:source.name,official:source.official,title,summary,url:link,image_url:imageMatch?.[1]||""});
     }
-    }
   }
+
   return out;
 }
 async function fetchRockstarNews():Promise<AnyObj[]> {

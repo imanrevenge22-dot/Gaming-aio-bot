@@ -267,6 +267,35 @@ function xmlField(block:string,...names:string[]):string {
   const link=block.match(/<link\b[^>]*href=["']([^"']+)["'][^>]*\/?>/i);
   return link?xmlText(link[1]):"";
 }
+function rawXmlField(block:string,...names:string[]):string {
+  for(const name of names){const re=new RegExp("<"+name+"(?:\\s[^>]*)?>([\\s\\S]*?)</"+name+"\\s*>","i");const m=block.match(re);if(m)return m[1].replace(/^<!\\[CDATA\\[/,"").replace(/\\]\\]>$/,"").trim();}
+  return "";
+}
+function htmlText(value:string):string {
+  return xmlText(value.replace(/<(script|style|svg|noscript|nav|footer|header|form)\\b[\\s\\S]*?<\\/\\1>/gi," ")
+    .replace(/<\\/(p|div|section|article|h[1-6]|li|br|blockquote)>/gi,"\\n")
+    .replace(/<br\\s*\\/?\\s*>/gi,"\\n"));
+}
+function metaValue(source:string,key:string):string {
+  const tags=source.match(/<meta\\b[^>]*>/gi)||[];
+  for(const tag of tags){const prop=tag.match(/(?:property|name)=["']([^"']+)["']/i)?.[1];if(prop?.toLowerCase()!==key.toLowerCase())continue;return tag.match(/content=["']([^"']+)["']/i)?.[1]||"";}
+  return "";
+}
+async function fetchFullArticle(url:string,fallbackImage=""):Promise<AnyObj> {
+  const r=await fetch(url,{headers:{"User-Agent":"Mozilla/5.0 (compatible; EmiXVI-NewsBot/1.0)","Accept":"text/html,application/xhtml+xml"},redirect:"follow",signal:AbortSignal.timeout(25000)});
+  if(!r.ok)throw new Error("Article page HTTP "+r.status);
+  const html=await r.text();
+  let section=html.match(/<article\\b[^>]*>([\\s\\S]*?)<\\/article>/i)?.[1]||html.match(/<main\\b[^>]*>([\\s\\S]*?)<\\/main>/i)?.[1]||"";
+  if(!section){const body=html.match(/<body\\b[^>]*>([\\s\\S]*?)<\\/body>/i);section=body?.[1]||"";}
+  let body=htmlText(section).replace(/\\n[ \\t]+/g,"\\n").replace(/\\n{3,}/g,"\\n\\n").trim();
+  if(body.length<240){const jsonBody=html.match(/"articleBody"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"/i);if(jsonBody){try{body=htmlText(JSON.parse('"'+jsonBody[1]+'"'));}catch{}}}
+  const image=metaValue(html,"og:image")||metaValue(html,"twitter:image")||metaValue(html,"twitter:image:src")||fallbackImage;
+  let imageUrl="";try{imageUrl=image?new URL(image,url).toString():"";}catch{}
+  const description=htmlText(metaValue(html,"og:description")||metaValue(html,"description")||"");
+  if(body.length<240&&description.length>body.length)body=description;
+  if(body.length<240)throw new Error("Full article text was not available; keeping this news pending for retry.");
+  return {text:body.slice(0,24000),image_url:imageUrl,title:htmlText(metaValue(html,"og:title")||"")};
+}
 async function fetchRssNews(source:typeof NEWS_RSS_SOURCES[number]):Promise<AnyObj[]> {
   const r=await fetch(source.url,{headers:{"User-Agent":"Mozilla/5.0 EmiXVI-NewsBot/1.0 (+RSS reader)"},signal:AbortSignal.timeout(18000)});
   if(!r.ok)throw new Error(source.name+" RSS HTTP "+r.status);
@@ -277,10 +306,13 @@ async function fetchRssNews(source:typeof NEWS_RSS_SOURCES[number]):Promise<AnyO
     const title=xmlField(block,"title");
     let link=xmlField(block,"link","guid");
     if(!link||!/^https?:\/\//i.test(link)){const m=block.match(/<link\b[^>]*href=["']([^"']+)["']/i);if(m)link=m[1];}
-    const summary=xmlField(block,"description","summary","content:encoded","content");
+    const rawSummary=rawXmlField(block,"content:encoded","content","description","summary");
+    const summary=htmlText(rawSummary).slice(0,9000);
+    const imageMatch=(rawSummary+" "+block).match(/<(?:img|media:content|media:thumbnail|enclosure)\\b[^>]*(?:src|url)=["']([^"']+)["']/i);
     if(title&&link&&NEWS_GTA_RE.test(title+" "+summary)){
       try{link=new URL(link,source.url).toString();}catch{}
-      out.push({source_id:source.id,source_name:source.name,official:source.official,title,summary:summary.slice(0,3500),url:link});
+      out.push({source_id:source.id,source_name:source.name,official:source.official,title,summary,url:link,image_url:imageMatch?.[1]||""});
+    }
     }
   }
   return out;
@@ -294,25 +326,45 @@ async function fetchRockstarNews():Promise<AnyObj[]> {
   return posts.filter((p:AnyObj)=>NEWS_GTA_RE.test([p.title,...(p.primary_tags||[]).map((x:AnyObj)=>x.name),...(p.secondary_tags||[]).map((x:AnyObj)=>x.name)].join(" "))&&p.url&&p.id)
     .map((p:AnyObj)=>({source_id:"rockstar",source_name:"Rockstar Newswire",official:true,title:String(p.title||""),summary:"",url:new URL(p.url,"https://www.rockstargames.com").toString(),rockstar_id:String(p.id)}));
 }
-async function translateNews(env:Env,item:AnyObj,summary:string):Promise<string> {
+async function translateNews(env:Env,item:AnyObj,articleText:string):Promise<string> {
   if(!env.GEMINI_API_KEY)throw new Error("GEMINI_API_KEY در تنظیمات Cloudflare Worker ثبت نشده است.");
-  const prompt="متن زیر درباره GTA VI است. آن را به فارسی روان و دقیق ترجمه و خلاصه کن. یک تیتر فارسی و ۲ تا ۳ خط توضیح بنویس. هیچ اطلاعاتی اضافه یا حدس نزن. شایعه یا ادعای تأییدنشده را قطعی جلوه نده. خروجی فقط فارسی باشد.\n\nنوع منبع: "+(item.official?"منبع رسمی":"گزارش رسانه خبری")+"\nنام منبع: "+item.source_name+"\nعنوان اصلی: "+item.title+"\nتوضیح: "+summary;
-  const endpoint="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key="+encodeURIComponent(env.GEMINI_API_KEY);
-  const delays=[0,2000,5000];
-  let lastError:unknown=null;
-  for(let attempt=0;attempt<delays.length;attempt++){
-    if(delays[attempt])await new Promise(resolve=>setTimeout(resolve,delays[attempt]));
-    try{
-      const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:prompt}]}]}),signal:AbortSignal.timeout(25000)});
-      const data=await r.json() as AnyObj;
-      if(!r.ok)throw new Error("Gemini: "+(data.error?.message||"HTTP "+r.status));
-      const result=data.candidates?.[0]?.content?.parts?.map((p:AnyObj)=>p.text||"").join("").trim();
-      if(!result)throw new Error("Gemini پاسخ متنی برنگرداند.");
-      return result;
-    }catch(e){lastError=e;console.error("Gemini translation attempt "+(attempt+1)+" failed:",e);}
+  const chunks:string[]=[];let rest=articleText.trim();
+  while(rest.length>6200){let cut=rest.lastIndexOf("\n\n",6200);if(cut<3000)cut=rest.lastIndexOf(" ",6200);if(cut<3000)cut=6200;chunks.push(rest.slice(0,cut).trim());rest=rest.slice(cut).trim();}
+  if(rest)chunks.push(rest);
+  const translated:string[]=[];
+  for(let i=0;i<chunks.length;i++){
+    const prompt="متن کامل خبر زیر درباره GTA VI را به فارسی روان و دقیق ترجمه کن. خلاصه نکن و هیچ پاراگراف یا جزئیات خبری را حذف نکن. اطلاعات تازه اضافه نکن و ترتیب متن را حفظ کن. نام اشخاص، مکان‌ها و اصطلاحات بازی را درست نگه دار. ادعای تأییدنشده را قطعی جلوه نده. فقط ترجمه فارسی را برگردان. بخش "+(i+1)+" از "+chunks.length+".\n\nعنوان: "+item.title+"\nمنبع: "+item.source_name+"\n\n"+chunks[i];
+    const endpoint="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key="+encodeURIComponent(env.GEMINI_API_KEY);
+    const delays=[0,2000,5000];let lastError:unknown=null;let result="";
+    for(let attempt=0;attempt<delays.length;attempt++){
+      if(delays[attempt])await new Promise(resolve=>setTimeout(resolve,delays[attempt]));
+      try{
+        const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:8192,temperature:0.2}}),signal:AbortSignal.timeout(35000)});
+        const data=await r.json() as AnyObj;
+        if(!r.ok)throw new Error("Gemini: "+(data.error?.message||"HTTP "+r.status));
+        result=data.candidates?.[0]?.content?.parts?.map((p:AnyObj)=>p.text||"").join("").trim()||"";
+        if(!result)throw new Error("Gemini پاسخ متنی برنگرداند.");
+        break;
+      }catch(e){lastError=e;console.error("Gemini translation attempt "+(attempt+1)+" failed:",e);}
+    }
+    if(!result)throw lastError instanceof Error?lastError:new Error(String(lastError||"Gemini unavailable"));
+    translated.push(result);
   }
-  throw lastError instanceof Error?lastError:new Error(String(lastError||"Gemini unavailable"));
+  return translated.join("\n\n");
 }
+async function sendNewsPost(env:Env,channel:string,item:AnyObj,translated:string):Promise<void> {
+  const image=String(item.image_url||"");
+  const caption="📰 <b>"+esc(item.title||"اخبار GTA VI")+"</b>\n🗞 منبع: <b>"+esc(item.source_name)+"</b>";
+  if(image)await tg(env,"sendPhoto",{chat_id:channel,photo:image,caption,parse_mode:"HTML"});
+  else if(item.source_id==="rockstar")throw new Error("تصویر اصلی خبر Rockstar پیدا نشد؛ خبر برای تلاش بعدی نگه داشته شد.");
+  else await send(env,channel,caption);
+  const chunks:string[]=[];let remaining=translated.trim();
+  while(remaining.length>3500){let cut=remaining.lastIndexOf("\n\n",3500);if(cut<1800)cut=remaining.lastIndexOf(" ",3500);if(cut<1800)cut=3500;chunks.push(remaining.slice(0,cut).trim());remaining=remaining.slice(cut).trim();}
+  if(remaining)chunks.push(remaining);
+  for(let i=0;i<chunks.length;i++)await send(env,channel,"<b>"+(i===0?"📖 متن کامل خبر":"📖 ادامه خبر")+" ("+(i+1)+"/"+chunks.length+")</b>\n\n"+esc(chunks[i]),undefined,{disable_web_page_preview:true});
+  await send(env,channel,"🔗 <a href=\""+esc(item.url)+"\">مشاهده منبع اصلی</a>");
+}
+
 async function postGtaNews(env:Env,db:AnyObj,force=false):Promise<string> {
   const channel=String(db.settings.news_channel||"").trim();
   if(!channel)return "کانال اخبار تنظیم نشده است.";
@@ -338,22 +390,10 @@ async function postGtaNews(env:Env,db:AnyObj,force=false):Promise<string> {
   let sent=0;const failures:string[]=[];
   for(const item of candidates.slice(0,8)){
     try{
-      let summary=String(item.summary||"");
-      if(item.source_id==="rockstar"&&item.rockstar_id){
-        const d=await fetch("https://graph.rockstargames.com/",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:ROCKSTAR_DETAIL_QUERY,variables:{id_hash:item.rockstar_id,locale:"en_us"}}),signal:AbortSignal.timeout(20000)});
-        if(d.ok){const x=await d.json() as AnyObj;summary=String(x.data?.post?.subtitle||summary);}
-      }
-      let translated="";
-      let translationFallback=false;
-      try{translated=await translateNews(env,item,summary);}
-      catch(e){
-        translationFallback=true;
-        console.error("Gemini unavailable; sending original news:",e);
-        translated="عنوان اصلی: "+String(item.title||"")+(summary?"\n\n"+summary:"")+"\n\n⚠️ ترجمه فارسی موقتاً در دسترس نیست؛ متن اصلی خبر را از لینک منبع ببینید.";
-      }
-      const label=item.official?"خبر رسمی":"گزارش رسانه";
-      const post="📰 <b>"+label+" GTA VI</b>\n━━━━━━━━━━━━━━━━━━\n"+esc(translated)+(translationFallback?"":"")+"\n\n🗞 منبع: <b>"+esc(item.source_name)+"</b>\n🔗 <a href=\""+esc(item.url)+"\">مشاهده خبر اصلی</a>\n📢 "+esc(channel);
-      await send(env,channel,post);
+      const article=await fetchFullArticle(String(item.url),String(item.image_url||""));
+      item.image_url=article.image_url||String(item.image_url||"");
+      const translated=await translateNews(env,item,String(article.text||""));
+      await sendNewsPost(env,channel,item,translated);
       posted.push(item.url);seen.add(item.url);sent++;await saveDB(env,db);
     }catch(e){failures.push(String(e));console.error("News post failed:",e);continue;}
   }

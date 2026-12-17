@@ -1,11 +1,6 @@
 name: Deploy EmiX.VI Worker
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "cloudflare-worker/**"
-      - ".github/workflows/deploy-cloudflare.yml"
   workflow_dispatch:
 
 jobs:
@@ -27,6 +22,10 @@ jobs:
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
         run: |
           set -e
+          test -n "$BOT_TOKEN"
+          test -n "$TELEGRAM_WEBHOOK_SECRET"
+          test -n "$SUPABASE_SERVICE_ROLE_KEY"
+          test -n "$ADMIN_PASSWORD"
           printf '%s' "$BOT_TOKEN" | wrangler secret put BOT_TOKEN --config cloudflare-worker/wrangler.toml
           printf '%s' "$TELEGRAM_WEBHOOK_SECRET" | wrangler secret put TELEGRAM_WEBHOOK_SECRET --config cloudflare-worker/wrangler.toml
           printf '%s' "$SUPABASE_SERVICE_ROLE_KEY" | wrangler secret put SUPABASE_SERVICE_ROLE_KEY --config cloudflare-worker/wrangler.toml

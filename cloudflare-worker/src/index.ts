@@ -75,7 +75,10 @@ async function answerCb(env:Env,id:string,text="",show_alert=false) {
   return tg(env,"answerCallbackQuery",{callback_query_id:id,text,show_alert});
 }
 function isAdmin(env:Env, user:AnyObj, db:AnyObj) {
-  return Boolean(db.admin?.user_id && String(db.admin.user_id)===String(user.id));
+  const idMatch=Boolean(db.admin?.user_id && String(db.admin.user_id)===String(user?.id));
+  const username=String(user?.username||"").replace(/^@/,"").toLowerCase();
+  const savedUsername=String(db.admin?.username||"").replace(/^@/,"").toLowerCase();
+  return idMatch || Boolean(db.admin?.authenticated_at && savedUsername && username===savedUsername);
 }
 function hasAdminUsername(env:Env,user:AnyObj):boolean {
   const username=String(user.username||"").replace(/^@/,"").toLowerCase();
@@ -144,7 +147,7 @@ async function handleMessage(env:Env,db:AnyObj,msg:AnyObj) {
     return;
   }
   if (db.adminLogin?.[uid]==="password") {
-    if (text===env.ADMIN_PASSWORD) {db.admin={user_id:uid,chat_id:msg.chat.id};delete db.adminLogin[uid];await saveDB(env,db);await adminPanel(env,db,msg.chat.id);}
+    if (text===env.ADMIN_PASSWORD) {db.admin={user_id:uid,username:String(user.username||"").replace(/^@/,"").toLowerCase(),chat_id:msg.chat.id,authenticated_at:new Date().toISOString()};delete db.adminLogin[uid];await saveDB(env,db);await adminPanel(env,db,msg.chat.id);}
     else await send(env,msg.chat.id,"❌ رمز مدیریت اشتباه است.");
     return;
   }
@@ -195,16 +198,44 @@ async function adminStats(env:Env,db:AnyObj,chat:number) {
   const users=Object.values(db.users||{}) as AnyObj[];
   const now=Date.now(),dayStart=new Date();dayStart.setUTCHours(0,0,0,0);
   const today=dayStart.getTime(),week=now-7*24*60*60*1000;
+  const monthStart=new Date();monthStart.setUTCDate(1);monthStart.setUTCHours(0,0,0,0);
+  const month=monthStart.getTime();
   const stamp=(v:any)=>{const n=Date.parse(String(v||""));return Number.isFinite(n)?n:0;};
   const activeToday=users.filter(u=>stamp(u.last_active_at)>=today).length;
   const activeWeek=users.filter(u=>stamp(u.last_active_at)>=week).length;
   const newToday=users.filter(u=>stamp(u.registered_at)>=today).length;
   const newWeek=users.filter(u=>stamp(u.registered_at)>=week).length;
+  const activeMonth=users.filter(u=>stamp(u.last_active_at)>=month).length;
+  const newMonth=users.filter(u=>stamp(u.registered_at)>=month).length;
   const days:string[]=[];
   for(let i=6;i>=0;i--){const d=new Date(now);d.setUTCHours(0,0,0,0);d.setUTCDate(d.getUTCDate()-i);const next=d.getTime()+86400000;const n=users.filter(u=>stamp(u.registered_at)>=d.getTime()&&stamp(u.registered_at)<next).length;days.push("▫️ "+d.toLocaleDateString("fa-IR",{timeZone:"UTC",weekday:"short",day:"numeric"})+": <b>"+n+"</b>");}
   const known=users.filter(u=>stamp(u.registered_at)>0).length;
   const text="📊 <b>آمار کاربران EmiX.VI</b>\n━━━━━━━━━━━━━━━━━━\n👥 کل کاربران ثبت‌شده: <b>"+users.length+"</b>\n🟢 فعال امروز: <b>"+activeToday+"</b>\n🟢 فعال در ۷ روز اخیر: <b>"+activeWeek+"</b>\n\n🆕 عضو جدید امروز: <b>"+newToday+"</b>\n🆕 عضو جدید در ۷ روز اخیر: <b>"+newWeek+"</b>\n\n📈 <b>روند ثبت‌نام ۷ روز اخیر</b>\n"+days.join("\n")+"\n\nℹ️ تاریخ عضویت برای "+known+" کاربر از زمان فعال‌شدن آمار ثبت شده؛ کاربران قدیمی ممکن است تاریخ عضویت تاریخی نداشته باشند.";
   await send(env,chat,text,inline([[{text:"🔄 به‌روزرسانی آمار",callback_data:"adm_stats"},{text:"🔙 بازگشت به پنل",callback_data:"adm_home"}]]));
+}
+async function adminUsers(env:Env,db:AnyObj,chat:number,page=0) {
+  const entries=Object.entries(db.users||{}) as [string,AnyObj][];
+  const per=8,total=Math.max(1,Math.ceil(entries.length/per));
+  page=Math.max(0,Math.min(page,total-1));
+  const rows:any[][]=[];
+  for(const [id,u] of entries.slice(page*per,(page+1)*per)) {
+    const name=String(u.name||"کاربر").slice(0,24);
+    const username=u.username?" @"+String(u.username):"";
+    rows.push([{text:(u.banned?"🔴 ":"🟢 ")+name+username,callback_data:"adm_user:"+id}]);
+  }
+  const nav:any[]=[];
+  if(page>0)nav.push({text:"⬅️ قبلی",callback_data:"adm_users:"+String(page-1)});
+  nav.push({text:(page+1)+"/"+total,callback_data:"adm_users_noop"});
+  if(page+1<total)nav.push({text:"بعدی ➡️",callback_data:"adm_users:"+String(page+1)});
+  rows.push(nav);
+  rows.push([{text:"🔙 بازگشت به پنل",callback_data:"adm_home"}]);
+  await send(env,chat,"👥 <b>مدیریت کاربران</b>\nتعداد کل: <b>"+entries.length+"</b>\nبرای مشاهده جزئیات و مسدود/آزاد کردن، روی کاربر بزن:",inline(rows));
+}
+async function adminUserDetail(env:Env,db:AnyObj,chat:number,id:string) {
+  const u=db.users?.[id];
+  if(!u){await send(env,chat,"کاربر پیدا نشد.");return;}
+  const text="👤 <b>جزئیات کاربر</b>\n━━━━━━━━━━━━━━━━━━\nنام: "+esc(u.name||"ثبت نشده")+"\nیوزرنیم: "+(u.username?"@"+esc(u.username):"ندارد")+"\nشناسه: <code>"+esc(id)+"</code>\nشماره: "+esc(u.phone||"ثبت نشده")+"\nوضعیت: "+(u.banned?"🔴 مسدود":"🟢 فعال")+"\nتاریخ عضویت: "+esc(u.registered_at||"نامشخص")+"\nآخرین فعالیت: "+esc(u.last_active_at||"نامشخص")+"\nدعوت موفق: "+Number(u.refs||0);
+  await send(env,chat,text,inline([[{text:u.banned?"✅ رفع مسدودی":"🚫 مسدود کردن",callback_data:"adm_user_toggle:"+id}],[{text:"🔙 فهرست کاربران",callback_data:"adm_users:0"}]]));
 }
 async function adminPanel(env:Env,db:AnyObj,chat:number) {
   const s=db.settings;
@@ -214,7 +245,8 @@ async function adminPanel(env:Env,db:AnyObj,chat:number) {
     [{text:"🛡 تأیید پست",callback_data:"adm_tog:require_approval"},{text:"🌐 لینک مینی‌اپ",callback_data:"adm_ask:webapp"}],
     [{text:"🚘 مدیریت خودروها",callback_data:"adm_veh_menu"},{text:"🎮 مدیریت چیت‌ها",callback_data:"adm_cheat_menu"}],
     [{text:"🎓 مدیریت آموزش‌ها",callback_data:"adm_tut_menu"},{text:"📰 خبر خودکار",callback_data:"adm_tog:auto_news"}],
-    [{text:"📊 آمار کاربران",callback_data:"adm_stats"},{text:"📰 ارسال فوری اخبار",callback_data:"adm_news_now"}],
+    [{text:"👥 مدیریت کاربران",callback_data:"adm_users:0"},{text:"📊 آمار کاربران",callback_data:"adm_stats"}],
+    [{text:"📰 ارسال فوری اخبار",callback_data:"adm_news_now"}],
     [{text:"⏳ متن وضعیت آنلاین",callback_data:"adm_ask:countdown"},{text:"🚫 مسدودسازی کاربر",callback_data:"adm_ask:ban"}],
     [{text:"🛠 تعمیرات",callback_data:"adm_tog:maintenance"},{text:"🔒 خروج",callback_data:"adm_lock"}]
   ]));
@@ -242,6 +274,10 @@ async function handleCallback(env:Env,db:AnyObj,q:AnyObj) {
   if(data==="menu_tutorials"){await tutorialsMenu(env,db,chat);await answerCb(env,q.id);return;}
   if(data.startsWith("tut:")){const t=db.tutorials.find((x:AnyObj)=>x.id===data.slice(4));if(!t){await answerCb(env,q.id,"آموزش پیدا نشد.",true);return;}if(t.type==="link")await send(env,chat,"🎓 "+esc(t.title)+"\n"+esc(t.content));else await tg(env,"sendVideo",{chat_id:chat,video:t.content,caption:esc(t.title)+"\n"+esc(t.desc||""),parse_mode:"HTML"});await answerCb(env,q.id);return;}
   if(data==="menu_news"){await send(env,chat,"📰 <b>وضعیت آنلاین و اخبار GTA VI</b>\n"+esc(db.settings.online_countdown_text)+"\n\nاخبار در "+esc(db.settings.news_channel)+" منتشر می‌شود.");await answerCb(env,q.id);return;}
+  if(data.startsWith("adm_users:")){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}await adminUsers(env,db,chat,Number(data.split(":")[1])||0);await answerCb(env,q.id);return;}
+  if(data==="adm_users_noop"){await answerCb(env,q.id);return;}
+  if(data.startsWith("adm_user:")){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}await adminUserDetail(env,db,chat,data.slice(9));await answerCb(env,q.id);return;}
+  if(data.startsWith("adm_user_toggle:")){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}const id=data.slice(16);if(db.users?.[id])db.users[id].banned=!db.users[id].banned;await saveDB(env,db);await adminUserDetail(env,db,chat,id);await answerCb(env,q.id,"وضعیت کاربر به‌روزرسانی شد.");return;}
   if(data==="adm_home"){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}await adminPanel(env,db,chat);await answerCb(env,q.id);return;}
   if(data==="adm_stats"){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}await saveDB(env,db);await adminStats(env,db,chat);await answerCb(env,q.id);return;}
   if(data==="adm_news_now"){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}await answerCb(env,q.id,"در حال بررسی و انتشار خبرها…");const result=await postGtaNews(env,db,true);await saveDB(env,db);await send(env,chat,"📰 "+esc(result));return;}

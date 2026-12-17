@@ -94,10 +94,10 @@ async function siteVehicles():Promise<AnyObj[]> {
 async function start(env:Env, db:AnyObj, msg:AnyObj) {
   const u=msg.from, uid=String(u.id);
   if (!db.users[uid]) {
-    db.users[uid]={name:u.first_name||"",username:u.username||"",phone:"",banned:false,refs:0,referred_by:""};
+    db.users[uid]={name:u.first_name||"",username:u.username||"",phone:"",banned:false,refs:0,referred_by:"",registered_at:new Date().toISOString(),last_active_at:new Date().toISOString()};
     const ref=String(msg.text||"").split(" ")[1]||"";
     if (ref && ref!==uid && db.users[ref]) {db.users[uid].referred_by=ref;db.users[ref].refs=(db.users[ref].refs||0)+1;}
-  } else {db.users[uid].name=u.first_name||db.users[uid].name;db.users[uid].username=u.username||"";}
+  } else {db.users[uid].name=u.first_name||db.users[uid].name;db.users[uid].username=u.username||"";db.users[uid].last_active_at=new Date().toISOString();}
   await saveDB(env,db);
   const welcome="🎮 <b>به ربات EmiX.VI خوش آمدی!</b>\n\nمرجع گالری ماشین‌ها، مکان‌ها، آموزش‌ها و اخبار GTA VI.";
   await send(env,msg.chat.id,welcome,mainKeyboard(db));
@@ -105,7 +105,8 @@ async function start(env:Env, db:AnyObj, msg:AnyObj) {
 async function handleMessage(env:Env,db:AnyObj,msg:AnyObj) {
   const user=msg.from||{}, uid=String(user.id||"");
   if (!uid || user.is_bot) return;
-  if (!db.users[uid]) db.users[uid]={name:user.first_name||"",username:user.username||"",phone:"",banned:false,refs:0,referred_by:""};
+  if (!db.users[uid]) db.users[uid]={name:user.first_name||"",username:user.username||"",phone:"",banned:false,refs:0,referred_by:"",registered_at:new Date().toISOString(),last_active_at:new Date().toISOString()};
+  else db.users[uid].last_active_at=new Date().toISOString();
   if (db.users[uid].banned) {await send(env,msg.chat.id,"⛔ حساب شما توسط مدیریت مسدود شده است.");return;}
   const text=String(msg.text||"").trim();
   if (text.startsWith("/start")) {await start(env,db,msg);return;}
@@ -193,12 +194,14 @@ async function adminPanel(env:Env,db:AnyObj,chat:number) {
     [{text:"🛡 تأیید پست",callback_data:"adm_tog:require_approval"},{text:"🌐 لینک مینی‌اپ",callback_data:"adm_ask:webapp"}],
     [{text:"🚘 مدیریت خودروها",callback_data:"adm_veh_menu"},{text:"🎮 مدیریت چیت‌ها",callback_data:"adm_cheat_menu"}],
     [{text:"🎓 مدیریت آموزش‌ها",callback_data:"adm_tut_menu"},{text:"📰 خبر خودکار",callback_data:"adm_tog:auto_news"}],
+    [{text:"📊 آمار کاربران",callback_data:"adm_stats"},{text:"📰 ارسال فوری اخبار",callback_data:"adm_news_now"}],
     [{text:"⏳ متن وضعیت آنلاین",callback_data:"adm_ask:countdown"},{text:"🚫 مسدودسازی کاربر",callback_data:"adm_ask:ban"}],
     [{text:"🛠 تعمیرات",callback_data:"adm_tog:maintenance"},{text:"🔒 خروج",callback_data:"adm_lock"}]
   ]));
 }
 async function handleCallback(env:Env,db:AnyObj,q:AnyObj) {
   const data=String(q.data||""), user=q.from, chat=q.message?.chat?.id;
+  const uid=String(user?.id||"");if(uid&&db.users[uid])db.users[uid].last_active_at=new Date().toISOString();
   if (data==="check_sub") {
     const ch=String(db.settings.sub_channel||"@emiroxg");
     try {const m=await tg(env,"getChatMember",{chat_id:ch,user_id:user.id});if(["member","administrator","creator"].includes(m.status)){await answerCb(env,q.id,"عضویت تأیید شد.");await send(env,chat,"✅ دسترسی فعال شد.",mainKeyboard(db));}else await answerCb(env,q.id,"هنوز عضو کانال نیستی.",true);} catch {await answerCb(env,q.id,"عضویت قابل بررسی نیست؛ کانال و دسترسی ربات را بررسی کن.",true);}return;
@@ -219,6 +222,9 @@ async function handleCallback(env:Env,db:AnyObj,q:AnyObj) {
   if(data==="menu_tutorials"){await tutorialsMenu(env,db,chat);await answerCb(env,q.id);return;}
   if(data.startsWith("tut:")){const t=db.tutorials.find((x:AnyObj)=>x.id===data.slice(4));if(!t){await answerCb(env,q.id,"آموزش پیدا نشد.",true);return;}if(t.type==="link")await send(env,chat,"🎓 "+esc(t.title)+"\n"+esc(t.content));else await tg(env,"sendVideo",{chat_id:chat,video:t.content,caption:esc(t.title)+"\n"+esc(t.desc||""),parse_mode:"HTML"});await answerCb(env,q.id);return;}
   if(data==="menu_news"){await send(env,chat,"📰 <b>وضعیت آنلاین و اخبار GTA VI</b>\n"+esc(db.settings.online_countdown_text)+"\n\nاخبار در "+esc(db.settings.news_channel)+" منتشر می‌شود.");await answerCb(env,q.id);return;}
+  if(data==="adm_home"){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}await adminPanel(env,db,chat);await answerCb(env,q.id);return;}
+  if(data==="adm_stats"){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}await saveDB(env,db);await adminStats(env,db,chat);await answerCb(env,q.id);return;}
+  if(data==="adm_news_now"){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}await answerCb(env,q.id,"در حال بررسی و انتشار خبرها…");const result=await postGtaNews(env,db,true);await saveDB(env,db);await send(env,chat,"📰 "+esc(result));return;}
   if(data==="adm_lock"){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}delete db.admin;await saveDB(env,db);await answerCb(env,q.id,"پنل قفل شد.");return;}
   if(data.startsWith("adm_tog:")){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}const key=data.slice(8);db.settings[key]=!db.settings[key];await saveDB(env,db);await adminPanel(env,db,chat);await answerCb(env,q.id,"ذخیره شد.");return;}
   if(data.startsWith("adm_ask:")){if(!isAdmin(env,user,db)){await answerCb(env,q.id,"دسترسی ندارید.",true);return;}db.adminInput??={};db.adminInput[String(user.id)]=data.slice(8);await saveDB(env,db);await send(env,chat,"مقدار جدید را ارسال کن.");await answerCb(env,q.id);return;}

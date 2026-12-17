@@ -292,12 +292,20 @@ async function translateNews(env:Env,item:AnyObj,summary:string):Promise<string>
   if(!env.GEMINI_API_KEY)throw new Error("GEMINI_API_KEY در تنظیمات Cloudflare Worker ثبت نشده است.");
   const prompt="متن زیر درباره GTA VI است. آن را به فارسی روان و دقیق ترجمه و خلاصه کن. یک تیتر فارسی و ۲ تا ۳ خط توضیح بنویس. هیچ اطلاعاتی اضافه یا حدس نزن. شایعه یا ادعای تأییدنشده را قطعی جلوه نده. خروجی فقط فارسی باشد.\n\nنوع منبع: "+(item.official?"منبع رسمی":"گزارش رسانه خبری")+"\nنام منبع: "+item.source_name+"\nعنوان اصلی: "+item.title+"\nتوضیح: "+summary;
   const endpoint="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key="+encodeURIComponent(env.GEMINI_API_KEY);
-  const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:prompt}]}]}),signal:AbortSignal.timeout(35000)});
-  const data=await r.json() as AnyObj;
-  if(!r.ok)throw new Error("Gemini: "+(data.error?.message||"HTTP "+r.status));
-  const result=data.candidates?.[0]?.content?.parts?.map((p:AnyObj)=>p.text||"").join("").trim();
-  if(!result)throw new Error("Gemini پاسخ متنی برنگرداند.");
-  return result;
+  const delays=[0,2000,5000];
+  let lastError:unknown=null;
+  for(let attempt=0;attempt<delays.length;attempt++){
+    if(delays[attempt])await new Promise(resolve=>setTimeout(resolve,delays[attempt]));
+    try{
+      const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:prompt}]}]}),signal:AbortSignal.timeout(25000)});
+      const data=await r.json() as AnyObj;
+      if(!r.ok)throw new Error("Gemini: "+(data.error?.message||"HTTP "+r.status));
+      const result=data.candidates?.[0]?.content?.parts?.map((p:AnyObj)=>p.text||"").join("").trim();
+      if(!result)throw new Error("Gemini پاسخ متنی برنگرداند.");
+      return result;
+    }catch(e){lastError=e;console.error("Gemini translation attempt "+(attempt+1)+" failed:",e);}
+  }
+  throw lastError instanceof Error?lastError:new Error(String(lastError||"Gemini unavailable"));
 }
 async function postGtaNews(env:Env,db:AnyObj,force=false):Promise<string> {
   const channel=String(db.settings.news_channel||"").trim();
@@ -329,12 +337,19 @@ async function postGtaNews(env:Env,db:AnyObj,force=false):Promise<string> {
         const d=await fetch("https://graph.rockstargames.com/",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:ROCKSTAR_DETAIL_QUERY,variables:{id_hash:item.rockstar_id,locale:"en_us"}}),signal:AbortSignal.timeout(20000)});
         if(d.ok){const x=await d.json() as AnyObj;summary=String(x.data?.post?.subtitle||summary);}
       }
-      const translated=await translateNews(env,item,summary);
+      let translated="";
+      let translationFallback=false;
+      try{translated=await translateNews(env,item,summary);}
+      catch(e){
+        translationFallback=true;
+        console.error("Gemini unavailable; sending original news:",e);
+        translated="عنوان اصلی: "+String(item.title||"")+(summary?"\\n\\n"+summary:"")+"\\n\\n⚠️ ترجمه فارسی موقتاً در دسترس نیست؛ متن اصلی خبر را از لینک منبع ببینید.";
+      }
       const label=item.official?"خبر رسمی":"گزارش رسانه";
-      const post="📰 <b>"+label+" GTA VI</b>\n━━━━━━━━━━━━━━━━━━\n"+esc(translated)+"\n\n🗞 منبع: <b>"+esc(item.source_name)+"</b>\n🔗 <a href=\""+esc(item.url)+"\">مشاهده خبر اصلی</a>\n📢 "+esc(channel);
+      const post="📰 <b>"+label+" GTA VI</b>\n━━━━━━━━━━━━━━━━━━\n"+esc(translated)+(translationFallback?"":"")+"\n\n🗞 منبع: <b>"+esc(item.source_name)+"</b>\n🔗 <a href=\""+esc(item.url)+"\">مشاهده خبر اصلی</a>\n📢 "+esc(channel);
       await send(env,channel,post);
       posted.push(item.url);seen.add(item.url);sent++;await saveDB(env,db);
-    }catch(e){failures.push(String(e));console.error("News post failed:",e);break;}
+    }catch(e){failures.push(String(e));console.error("News post failed:",e);continue;}
   }
   db.posted_news_links=posted.slice(-1000);await saveDB(env,db);
   if(failures.length)return "ترجمه/ارسال خبر ناموفق بود: "+failures[0];

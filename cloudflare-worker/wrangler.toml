@@ -9,4 +9,4 @@ SUPABASE_URL = "https://dqhlbdsmiqbhpweveqfd.supabase.co"
 WEBAPP_URL = "https://imanrevenge22-dot.github.io/gaming-ai-studio/gta-vi-database/"
 
 [triggers]
-crons = ["0 14 * * *"]
+crons = ["*/15 * * * *"]

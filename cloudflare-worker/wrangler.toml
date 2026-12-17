@@ -3,5 +3,10 @@ main = "src/index.ts"
 compatibility_date = "2026-12-17"
 workers_dev = true
 
+[vars]
+ADMIN_USERNAME = "emixadmin"
+SUPABASE_URL = "https://dqhlbdsmiqbhpweveqfd.supabase.co"
+WEBAPP_URL = "https://imanrevenge22-dot.github.io/gaming-ai-studio/gta-vi-database/"
+
 [triggers]
 crons = ["0 14 * * *"]

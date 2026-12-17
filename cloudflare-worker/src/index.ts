@@ -186,6 +186,21 @@ async function galleryPage(env:Env,db:AnyObj,chat:number,cat:string,page:number)
   rows.push(nav);rows.push([{text:"🔙 دسته‌بندی‌ها",callback_data:"browse_vehicles"}]);
   await send(env,chat,"🚘 <b>گالری "+({all:"همه وسایل",car:"ماشین‌ها",moto:"موتورها",other:"سایر وسایل"} as AnyObj)[cat]+"</b>\n📦 تعداد: "+items.length+" از "+all.length,inline(rows));
 }
+async function adminStats(env:Env,db:AnyObj,chat:number) {
+  const users=Object.values(db.users||{}) as AnyObj[];
+  const now=Date.now(),dayStart=new Date();dayStart.setUTCHours(0,0,0,0);
+  const today=dayStart.getTime(),week=now-7*24*60*60*1000;
+  const stamp=(v:any)=>{const n=Date.parse(String(v||""));return Number.isFinite(n)?n:0;};
+  const activeToday=users.filter(u=>stamp(u.last_active_at)>=today).length;
+  const activeWeek=users.filter(u=>stamp(u.last_active_at)>=week).length;
+  const newToday=users.filter(u=>stamp(u.registered_at)>=today).length;
+  const newWeek=users.filter(u=>stamp(u.registered_at)>=week).length;
+  const days:string[]=[];
+  for(let i=6;i>=0;i--){const d=new Date(now);d.setUTCHours(0,0,0,0);d.setUTCDate(d.getUTCDate()-i);const next=d.getTime()+86400000;const n=users.filter(u=>stamp(u.registered_at)>=d.getTime()&&stamp(u.registered_at)<next).length;days.push("▫️ "+d.toLocaleDateString("fa-IR",{timeZone:"UTC",weekday:"short",day:"numeric"})+": <b>"+n+"</b>");}
+  const known=users.filter(u=>stamp(u.registered_at)>0).length;
+  const text="📊 <b>آمار کاربران EmiX.VI</b>\n━━━━━━━━━━━━━━━━━━\n👥 کل کاربران ثبت‌شده: <b>"+users.length+"</b>\n🟢 فعال امروز: <b>"+activeToday+"</b>\n🟢 فعال در ۷ روز اخیر: <b>"+activeWeek+"</b>\n\n🆕 عضو جدید امروز: <b>"+newToday+"</b>\n🆕 عضو جدید در ۷ روز اخیر: <b>"+newWeek+"</b>\n\n📈 <b>روند ثبت‌نام ۷ روز اخیر</b>\n"+days.join("\n")+"\n\nℹ️ تاریخ عضویت برای "+known+" کاربر از زمان فعال‌شدن آمار ثبت شده؛ کاربران قدیمی ممکن است تاریخ عضویت تاریخی نداشته باشند.";
+  await send(env,chat,text,inline([[{text:"🔄 به‌روزرسانی آمار",callback_data:"adm_stats"},{text:"🔙 بازگشت به پنل",callback_data:"adm_home"}]]));
+}
 async function adminPanel(env:Env,db:AnyObj,chat:number) {
   const s=db.settings;
   const text="🔐 <b>پنل مدیریت EmiX.VI</b>\n👥 کاربران: "+Object.keys(db.users).length+" | 🚘 خودروهای پیش‌فرض: "+Object.keys(db.vehicles).length+"\n\n📢 جوین اجباری: "+(s.force_sub?"روشن":"خاموش")+"\n📱 قفل شماره: "+(s.force_phone?"روشن":"خاموش")+"\n📰 خبر خودکار: "+(s.auto_news?"روشن":"خاموش")+"\n🛠 تعمیرات: "+(s.maintenance?"فعال":"غیرفعال");

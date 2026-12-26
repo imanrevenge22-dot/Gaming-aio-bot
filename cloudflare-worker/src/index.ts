@@ -1,3 +1,4 @@
+import { mergeState } from "./merge";
 export interface Env {
   BOT_TOKEN: string;
   TELEGRAM_WEBHOOK_SECRET: string;
@@ -35,24 +36,43 @@ const DEFAULT_DB: AnyObj = {
   votes:{}, posted_news_links:[], news_initialized_sources:[], last_news_date:""
 };
 
-async function loadDB(env: Env): Promise<AnyObj> {
-  const url = env.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/emix_bot_state?id=eq.1&select=state";
-  const r = await fetch(url, {headers: dbHeaders(env)});
+const SNAPSHOTS = new WeakMap<AnyObj, AnyObj>();
+function stateUrl(env: Env): string { return env.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/emix_bot_state"; }
+async function readRow(env: Env): Promise<{state: AnyObj; updated_at: string|null} | undefined> {
+  const r = await fetch(stateUrl(env) + "?id=eq.1&select=state,updated_at", {headers: dbHeaders(env)});
   if (!r.ok) throw new Error("Supabase read failed: " + r.status);
-  const rows = await r.json() as Array<{state: AnyObj}>;
-  const db = rows[0]?.state ?? structuredClone(DEFAULT_DB);
-  for (const [k,v] of Object.entries(DEFAULT_DB)) if (db[k] === undefined) db[k] = v;
+  const rows = await r.json() as Array<{state: AnyObj; updated_at: string|null}>;
+  return rows[0];
+}
+async function loadDB(env: Env): Promise<AnyObj> {
+  const db = (await readRow(env))?.state ?? structuredClone(DEFAULT_DB);
+  for (const [k,v] of Object.entries(DEFAULT_DB)) if (db[k] === undefined) db[k] = structuredClone(v);
   db.settings ??= {};
   for (const [k,v] of Object.entries(DEFAULT_DB.settings)) if (db.settings[k] === undefined) db.settings[k] = v;
+  SNAPSHOTS.set(db, structuredClone(db));
   return db;
 }
+// Only the changes made by this request are applied on top of the newest stored state.
+// The write succeeds only if nobody else wrote since our read; otherwise we read and merge again.
 async function saveDB(env: Env, db: AnyObj): Promise<void> {
-  const url = env.SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/emix_bot_state";
-  const r = await fetch(url, {method:"POST", headers:{...dbHeaders(env), "Content-Type":"application/json", "Prefer":"resolution=merge-duplicates,return=minimal"}, body:JSON.stringify({id:1,state:db,updated_at:new Date().toISOString()})});
-  if (!r.ok) throw new Error("Supabase write failed: " + r.status + " " + await r.text());
+  const mine = structuredClone(db);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const row = await readRow(env);
+    const body = JSON.stringify({id:1, state:mergeState(SNAPSHOTS.get(db), mine, row?.state), updated_at:new Date().toISOString()});
+    const filter = row?.updated_at ? "eq." + encodeURIComponent(row.updated_at) : "is.null";
+    const r = await fetch(stateUrl(env) + (row ? "?id=eq.1&updated_at=" + filter : ""), {method: row ? "PATCH" : "POST", headers:{...dbHeaders(env), "Content-Type":"application/json", "Prefer":"return=representation"}, body});
+    if (r.ok && (await r.json() as unknown[]).length) { SNAPSHOTS.set(db, mine); return; }
+    if (!r.ok && r.status !== 409) throw new Error("Supabase write failed: " + r.status + " " + await r.text());
+    await new Promise(resolve => setTimeout(resolve, 50 + Math.random() * 200 * (attempt + 1)));
+  }
+  throw new Error("Supabase write failed: too many concurrent writes");
 }
 function dbHeaders(env: Env): HeadersInit {
-  return {"apikey":env.SUPABASE_SERVICE_ROLE_KEY,"Authorization":"Bearer "+env.SUPABASE_SERVICE_ROLE_KEY};
+  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  const headers: Record<string, string> = {"apikey": key};
+  // New sb_secret_ keys are API keys, not JWTs; legacy service_role keys remain Bearer tokens.
+  if (!key.startsWith("sb_secret_")) headers["Authorization"] = "Bearer " + key;
+  return headers;
 }
 async function tg(env: Env, method: string, body: AnyObj): Promise<any> {
   const r = await fetch("https://api.telegram.org/bot"+env.BOT_TOKEN+"/"+method,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -76,9 +96,7 @@ async function answerCb(env:Env,id:string,text="",show_alert=false) {
 }
 function isAdmin(env:Env, user:AnyObj, db:AnyObj) {
   const idMatch=Boolean(db.admin?.user_id && String(db.admin.user_id)===String(user?.id));
-  const username=String(user?.username||"").replace(/^@/,"").toLowerCase();
-  const savedUsername=String(db.admin?.username||"").replace(/^@/,"").toLowerCase();
-  return idMatch || Boolean(db.admin?.authenticated_at && savedUsername && username===savedUsername);
+  return idMatch;
 }
 function hasAdminUsername(env:Env,user:AnyObj):boolean {
   const username=String(user.username||"").replace(/^@/,"").toLowerCase();
@@ -127,7 +145,7 @@ async function handleMessage(env:Env,db:AnyObj,msg:AnyObj) {
     return;
   }
   if (db.settings.maintenance && !hasAdminUsername(env,user) && !isAdmin(env,user,db)) {await send(env,msg.chat.id,"🛠 ربات در حال به‌روزرسانی است.");return;}
-  if (db.settings.force_sub && text!=="عضو شدم") {
+  if (db.settings.force_sub) {
     const channel=String(db.settings.sub_channel||"@emiroxg").replace(/^@/,"");
     try {
       const m=await tg(env,"getChatMember",{chat_id:"@"+channel,user_id:Number(uid)});
@@ -147,7 +165,13 @@ async function handleMessage(env:Env,db:AnyObj,msg:AnyObj) {
     return;
   }
   if (db.adminLogin?.[uid]==="password") {
-    if (text===env.ADMIN_PASSWORD) {db.admin={user_id:uid,username:String(user.username||"").replace(/^@/,"").toLowerCase(),chat_id:msg.chat.id,authenticated_at:new Date().toISOString()};delete db.adminLogin[uid];await saveDB(env,db);await adminPanel(env,db,msg.chat.id);}
+    try { await tg(env,"deleteMessage",{chat_id:msg.chat.id,message_id:msg.message_id}); } catch {}
+    db.adminAttempts??={};
+    const attempt=db.adminAttempts[uid]??{count:0,until:0};
+    if (attempt.until>Date.now()) {delete db.adminLogin[uid];await send(env,msg.chat.id,"⛔ ورود موقتاً قفل است. بعداً دوباره تلاش کن.");return;}
+    if (env.ADMIN_PASSWORD && text===env.ADMIN_PASSWORD) delete db.adminAttempts[uid];
+    else {attempt.count++;if(attempt.count>=5){attempt.count=0;attempt.until=Date.now()+900000;}db.adminAttempts[uid]=attempt;}
+    if (env.ADMIN_PASSWORD && text===env.ADMIN_PASSWORD) {db.admin={user_id:uid,username:String(user.username||"").replace(/^@/,"").toLowerCase(),chat_id:msg.chat.id,authenticated_at:new Date().toISOString()};delete db.adminLogin[uid];await saveDB(env,db);await adminPanel(env,db,msg.chat.id);}
     else await send(env,msg.chat.id,"❌ رمز مدیریت اشتباه است.");
     return;
   }
@@ -254,6 +278,8 @@ async function adminPanel(env:Env,db:AnyObj,chat:number) {
 async function handleCallback(env:Env,db:AnyObj,q:AnyObj) {
   const data=String(q.data||""), user=q.from, chat=q.message?.chat?.id;
   const uid=String(user?.id||"");if(uid&&db.users[uid])db.users[uid].last_active_at=new Date().toISOString();
+  if (db.users[uid]?.banned && !isAdmin(env,user,db)) {await answerCb(env,q.id,"⛔ حساب شما مسدود است.",true);return;}
+  if (db.settings.maintenance && !hasAdminUsername(env,user) && !isAdmin(env,user,db)) {await answerCb(env,q.id,"🛠 ربات در حال تعمیرات است.",true);return;}
   if (data==="check_sub") {
     const ch=String(db.settings.sub_channel||"@emiroxg");
     try {const m=await tg(env,"getChatMember",{chat_id:ch,user_id:user.id});if(["member","administrator","creator"].includes(m.status)){await answerCb(env,q.id,"عضویت تأیید شد.");await send(env,chat,"✅ دسترسی فعال شد.",mainKeyboard(db));}else await answerCb(env,q.id,"هنوز عضو کانال نیستی.",true);} catch {await answerCb(env,q.id,"عضویت قابل بررسی نیست؛ کانال و دسترسی ربات را بررسی کن.",true);}return;
@@ -390,12 +416,12 @@ async function translateNews(env:Env,item:AnyObj,articleText:string):Promise<str
   const translated:string[]=[];
   for(let i=0;i<chunks.length;i++){
     const prompt="متن کامل خبر زیر درباره GTA VI را به فارسی روان و دقیق ترجمه کن. خلاصه نکن و هیچ پاراگراف یا جزئیات خبری را حذف نکن. اطلاعات تازه اضافه نکن و ترتیب متن را حفظ کن. نام اشخاص، مکان‌ها و اصطلاحات بازی را درست نگه دار. ادعای تأییدنشده را قطعی جلوه نده. فقط ترجمه فارسی را برگردان. بخش "+(i+1)+" از "+chunks.length+".\n\nعنوان: "+item.title+"\nمنبع: "+item.source_name+"\n\n"+chunks[i];
-    const endpoint="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key="+encodeURIComponent(env.GEMINI_API_KEY);
+    const endpoint="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
     const delays=[0,2000,5000];let lastError:unknown=null;let result="";
     for(let attempt=0;attempt<delays.length;attempt++){
       if(delays[attempt])await new Promise(resolve=>setTimeout(resolve,delays[attempt]));
       try{
-        const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:8192,temperature:0.2}}),signal:AbortSignal.timeout(35000)});
+        const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":env.GEMINI_API_KEY},body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:8192,temperature:0.2}}),signal:AbortSignal.timeout(35000)});
         const data=await r.json() as AnyObj;
         if(!r.ok)throw new Error("Gemini: "+(data.error?.message||"HTTP "+r.status));
         result=data.candidates?.[0]?.content?.parts?.map((p:AnyObj)=>p.text||"").join("").trim()||"";
@@ -425,13 +451,13 @@ async function postGtaNews(env:Env,db:AnyObj,force=false):Promise<string> {
   const channel=String(db.settings.news_channel||"").trim();
   if(!channel)return "کانال اخبار تنظیم نشده است.";
   const collected:AnyObj[]=[];let sourceErrors=0;
-  try{collected.push(...await fetchRockstarNews());}catch(e){sourceErrors++;console.error("Rockstar news:",e);}
+  let rockstarOk=false;
+  try{collected.push(...await fetchRockstarNews());rockstarOk=true;}catch(e){sourceErrors++;console.error("Rockstar news:",e);}
   const rss=await Promise.allSettled(NEWS_RSS_SOURCES.map(fetchRssNews));
   for(const item of rss){if(item.status==="fulfilled")collected.push(...item.value);else{sourceErrors++;console.error("RSS source:",item.reason);}}
   const posted:string[]=Array.isArray(db.posted_news_links)?db.posted_news_links:[];
   const seen=new Set(posted);
   const initialized:string[]=Array.isArray(db.news_initialized_sources)?db.news_initialized_sources:[];
-  const allIds=["rockstar",...NEWS_RSS_SOURCES.map(s=>s.id)];
   const grouped=new Map<string,AnyObj[]>();
   for(const item of collected){const a=grouped.get(item.source_id)||[];a.push(item);grouped.set(item.source_id,a);}
   const candidates:AnyObj[]=[];
@@ -440,18 +466,22 @@ async function postGtaNews(env:Env,db:AnyObj,force=false):Promise<string> {
       for(const item of items)if(!seen.has(item.url)){posted.push(item.url);seen.add(item.url);}
     }else for(const item of items)if(!seen.has(item.url))candidates.push(item);
   }
-  if(!force)db.news_initialized_sources=[...new Set([...initialized,...allIds])];
+  const answered=NEWS_RSS_SOURCES.filter((_,i)=>rss[i].status==="fulfilled").map(s=>s.id);
+  if(rockstarOk)answered.push("rockstar");
+  if(!force)db.news_initialized_sources=[...new Set([...initialized,...answered])];
   if(!collected.length){await saveDB(env,db);return sourceErrors?"منابع خبری پاسخ ندادند؛ بعداً دوباره تلاش می‌کنم.":"فعلاً خبر تازه‌ای پیدا نشد.";}
   await saveDB(env,db);
   let sent=0;const failures:string[]=[];
-  for(const item of candidates.slice(0,8)){
+  const failed:AnyObj=db.news_failures??={};
+  // Few items per run (Worker time and request limits); items that failed 5 times are skipped.
+  for(const item of candidates.filter(c=>(failed[c.url]||0)<5).slice(0,force?1:2)){
     try{
       const article=await fetchFullArticle(String(item.url),String(item.image_url||""));
       item.image_url=article.image_url||String(item.image_url||"");
       const translated=await translateNews(env,item,String(article.text||""));
       await sendNewsPost(env,channel,item,translated);
       posted.push(item.url);seen.add(item.url);sent++;await saveDB(env,db);
-    }catch(e){failures.push(String(e));console.error("News post failed:",e);continue;}
+    }catch(e){failed[item.url]=(failed[item.url]||0)+1;failures.push(String(e));console.error("News post failed:",e);continue;}
   }
   db.posted_news_links=posted.slice(-1000);await saveDB(env,db);
   if(failures.length)return "ترجمه/ارسال خبر ناموفق بود: "+failures[0];
@@ -469,7 +499,7 @@ export default {
     if(request.method!=="POST" || url.pathname!=="/telegram/webhook") return new Response("Not found",{status:404});
     if(request.headers.get("X-Telegram-Bot-Api-Secret-Token")!==env.TELEGRAM_WEBHOOK_SECRET) return new Response("Unauthorized",{status:401});
     let update:AnyObj;try{update=await request.json() as AnyObj;}catch{return new Response("Bad JSON",{status:400});}
-    ctx.waitUntil((async()=>{const db=await loadDB(env);await telegramUpdate(env,db,update);await saveDB(env,db);})().catch(e=>console.error("update failed",e)));
+    ctx.waitUntil((async()=>{const db=await loadDB(env);try{await telegramUpdate(env,db,update);}finally{await saveDB(env,db);}})().catch(e=>console.error("update failed",e)));
     return new Response("OK",{status:200});
   },
   async scheduled(_controller:ScheduledController,env:Env,ctx:ExecutionContext) {

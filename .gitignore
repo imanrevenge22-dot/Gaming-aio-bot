@@ -4,3 +4,5 @@ __pycache__/
 .venv/
 venv/
 emix_db.json
+emix_db.json.tmp
+node_modules/

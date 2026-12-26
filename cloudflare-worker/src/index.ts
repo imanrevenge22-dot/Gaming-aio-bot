@@ -68,7 +68,11 @@ async function saveDB(env: Env, db: AnyObj): Promise<void> {
   throw new Error("Supabase write failed: too many concurrent writes");
 }
 function dbHeaders(env: Env): HeadersInit {
-  return {"apikey":env.SUPABASE_SERVICE_ROLE_KEY,"Authorization":"Bearer "+env.SUPABASE_SERVICE_ROLE_KEY};
+  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  const headers: Record<string, string> = {"apikey": key};
+  // New sb_secret_ keys are API keys, not JWTs; legacy service_role keys remain Bearer tokens.
+  if (!key.startsWith("sb_secret_")) headers["Authorization"] = "Bearer " + key;
+  return headers;
 }
 async function tg(env: Env, method: string, body: AnyObj): Promise<any> {
   const r = await fetch("https://api.telegram.org/bot"+env.BOT_TOKEN+"/"+method,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});

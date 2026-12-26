@@ -2104,22 +2104,25 @@ async def start_web_server():
     await site.start()
 
 
-async def ensure_no_foreign_webhook():
-    """Polling removes the webhook, which would disconnect the live Cloudflare Worker."""
-    info = await bot.get_webhook_info()
-    if info.url and os.getenv("ALLOW_WEBHOOK_TAKEOVER", "") != "1":
-        raise RuntimeError(
-            "A Telegram webhook is active (the Cloudflare Worker). Stopped without changing anything. "
-            "Set ALLOW_WEBHOOK_TAKEOVER=1 only when you have decided to move the bot to this host."
-        )
-    if info.url:
-        await bot.delete_webhook(drop_pending_updates=False)
+def webhook_takeover_enabled() -> bool:
+    """Take over Telegram polling only after an explicit opt-in."""
+    setting = os.getenv("TAKEOVER_WEBHOOK", "false").strip().lower()
+    return setting in {"1", "true", "yes", "on"} or os.getenv("ALLOW_WEBHOOK_TAKEOVER", "").strip() == "1"
 
 
 async def main():
     global DB
     if not BOT_TOKEN:
         raise RuntimeError("Set BOT_TOKEN in the environment or in the .env file.")
+
+    # Always expose the health endpoint. In standby mode this service must never
+    # start polling or modify the Cloudflare Worker webhook.
+    await start_web_server()
+    if not webhook_takeover_enabled():
+        print("EmiX.VI is in standby mode. Telegram webhook and polling were left untouched.")
+        await asyncio.Event().wait()
+        return
+
     if bool(SUPABASE_URL) != bool(SUPABASE_KEY):
         raise RuntimeError("Set both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or neither.")
     if SUPABASE:
@@ -2127,12 +2130,16 @@ async def main():
         print("Database loaded from Supabase.")
     else:
         await restore_db_from_telegram()
-    await start_web_server()
-    await ensure_no_foreign_webhook()
+
+    info = await bot.get_webhook_info()
+    if info.url:
+        # Preserve queued updates when intentionally switching from webhook to polling.
+        await bot.delete_webhook(drop_pending_updates=False)
+
     run_in_background(daily_news_scheduler())
     if SUPABASE:
         run_in_background(supabase_flush_loop())
-    print("EmiX.VI Bot is running...")
+    print("EmiX.VI Bot is running in polling mode...")
     try:
         await dp.start_polling(bot)
     finally:

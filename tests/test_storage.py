@@ -6,6 +6,17 @@ from storage import SupabaseStore, merge_state
 
 
 class MergeTests(unittest.TestCase):
+    def test_new_supabase_secret_key_uses_apikey_only(self):
+        store = SupabaseStore("https://example.invalid", "sb_secret_example")
+        self.assertEqual(store.headers, {"apikey": "sb_secret_example"})
+
+    def test_legacy_service_role_key_keeps_bearer_header(self):
+        store = SupabaseStore("https://example.invalid", "legacy.jwt.key")
+        self.assertEqual(store.headers, {
+            "apikey": "legacy.jwt.key",
+            "Authorization": "Bearer legacy.jwt.key",
+        })
+
     def test_keeps_changes_from_both_sides(self):
         base = {"users": {"1": {"refs": 0}}, "settings": {"a": True}}
         mine = {"users": {"1": {"refs": 1}}, "settings": {"a": True}}

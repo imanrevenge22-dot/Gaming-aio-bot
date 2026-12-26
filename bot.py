@@ -30,6 +30,10 @@ from aiogram.types import (
     WebAppInfo,
 )
 
+from storage import SupabaseStore, load_env_file
+
+load_env_file()
+
 # ================= تنظیمات اولیه (قابل تغییر در Render یا همینجا) =================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "imanxbnd").strip().lstrip("@").lower()
@@ -50,6 +54,13 @@ WEBAPP_URL = os.getenv(
     "WEBAPP_URL", "https://imanrevenge22-dot.github.io/gaming-ai-studio/gta-vi-database/"
 )
 DB_FILE = "emix_db.json"
+
+# اگر هر دو مقدار تنظیم شوند، ربات همان دیتابیس Supabase نسخه Cloudflare را استفاده می‌کند
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+SUPABASE = SupabaseStore(SUPABASE_URL, SUPABASE_KEY) if SUPABASE_URL and SUPABASE_KEY else None
+SUPABASE_LOCK = asyncio.Lock()
+BACKGROUND_TASKS: set = set()
 
 # آیدی ایموجی‌های پرمیوم (با فرستادن ایموجی پرمیوم به ربات، آیدی آن را بگیرید)
 PREMIUM_EMOJIS = {
@@ -167,20 +178,23 @@ DEFAULT_DB: Dict[str, Any] = {
 }
 
 
+def fill_defaults(data: Dict[str, Any]) -> Dict[str, Any]:
+    for k, v in DEFAULT_DB.items():
+        if k not in data:
+            data[k] = json.loads(json.dumps(v))
+    for sk, sv in DEFAULT_DB["settings"].items():
+        data["settings"].setdefault(sk, sv)
+    return data
+
+
 def load_db() -> Dict[str, Any]:
     if os.path.exists(DB_FILE):
         try:
             with open(DB_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                for k, v in DEFAULT_DB.items():
-                    if k not in data:
-                        data[k] = v
-                for sk, sv in DEFAULT_DB["settings"].items():
-                    if sk not in data["settings"]:
-                        data["settings"][sk] = sv
-                return data
+                return fill_defaults(json.load(f))
         except Exception as e:
-            print(f"DB load error: {e}")
+            # ادامه با داده پیش‌فرض باعث پاک‌شدن داده‌های واقعی می‌شود
+            raise RuntimeError(f"{DB_FILE} is damaged, fix or restore it first: {e}") from e
     return json.loads(json.dumps(DEFAULT_DB))
 
 
@@ -224,9 +238,38 @@ async def restore_db_from_telegram():
         print(f"Telegram DB restore warning: {e}")
 
 
+async def sync_supabase():
+    if not SUPABASE:
+        return
+    async with SUPABASE_LOCK:
+        try:
+            await SUPABASE.save(DB)
+        except Exception as e:
+            print(f"Supabase save warning (will retry): {e}")
+
+
+async def supabase_flush_loop():
+    while True:
+        await asyncio.sleep(60)
+        await sync_supabase()
+
+
+def run_in_background(coro):
+    task = asyncio.get_running_loop().create_task(coro)
+    BACKGROUND_TASKS.add(task)
+    task.add_done_callback(BACKGROUND_TASKS.discard)
+
+
 def save_db(sync_cloud: bool = True):
-    with open(DB_FILE, "w", encoding="utf-8") as f:
+    tmp = DB_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(DB, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, DB_FILE)
+    if SUPABASE:
+        try:
+            run_in_background(sync_supabase())
+        except RuntimeError:
+            pass
     if sync_cloud and DB_CHANNEL_ID:
         try:
             loop = asyncio.get_running_loop()
@@ -322,6 +365,8 @@ def register_user(user: types.User, ref_by: Optional[str] = None):
             "banned": False,
             "refs": 0,
             "referred_by": "",
+            "registered_at": datetime.now(timezone.utc).isoformat(),
+            "last_active_at": datetime.now(timezone.utc).isoformat(),
         }
         if ref_by and ref_by != uid and ref_by in DB["users"]:
             DB["users"][uid]["referred_by"] = ref_by
@@ -330,6 +375,7 @@ def register_user(user: types.User, ref_by: Optional[str] = None):
     else:
         DB["users"][uid]["name"] = user.full_name
         DB["users"][uid]["username"] = user.username or ""
+        DB["users"][uid]["last_active_at"] = datetime.now(timezone.utc).isoformat()
 
 
 async def check_channel_sub(user_id: int) -> bool:
@@ -2053,20 +2099,44 @@ async def start_web_server():
     app.router.add_get("/", health_check)
     runner = web.AppRunner(app)
     await runner.setup()
-    port = int(os.environ.get("PORT", 8080))
+    port = int(os.environ.get("PORT") or os.environ.get("SERVER_PORT") or 8080)
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
 
 
+async def ensure_no_foreign_webhook():
+    """Polling removes the webhook, which would disconnect the live Cloudflare Worker."""
+    info = await bot.get_webhook_info()
+    if info.url and os.getenv("ALLOW_WEBHOOK_TAKEOVER", "") != "1":
+        raise RuntimeError(
+            "A Telegram webhook is active (the Cloudflare Worker). Stopped without changing anything. "
+            "Set ALLOW_WEBHOOK_TAKEOVER=1 only when you have decided to move the bot to this host."
+        )
+    if info.url:
+        await bot.delete_webhook(drop_pending_updates=False)
+
+
 async def main():
+    global DB
     if not BOT_TOKEN:
-        raise RuntimeError("Set BOT_TOKEN in the Render environment variables.")
-    await restore_db_from_telegram()
+        raise RuntimeError("Set BOT_TOKEN in the environment or in the .env file.")
+    if bool(SUPABASE_URL) != bool(SUPABASE_KEY):
+        raise RuntimeError("Set both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or neither.")
+    if SUPABASE:
+        DB = fill_defaults(await SUPABASE.load())
+        print("Database loaded from Supabase.")
+    else:
+        await restore_db_from_telegram()
     await start_web_server()
-    asyncio.create_task(daily_news_scheduler())
-    await bot.delete_webhook(drop_pending_updates=True)
+    await ensure_no_foreign_webhook()
+    run_in_background(daily_news_scheduler())
+    if SUPABASE:
+        run_in_background(supabase_flush_loop())
     print("EmiX.VI Bot is running...")
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    finally:
+        await sync_supabase()
 
 
 if __name__ == "__main__":

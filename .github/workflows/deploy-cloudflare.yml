@@ -1,13 +1,13 @@
 name: Deploy EmiX.VI Worker
 
+# Production deploy runs only when started by hand.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - 'cloudflare-worker/**'
-      - '.github/workflows/deploy-cloudflare.yml'
+    inputs:
+      register_webhook:
+        description: "Also re-register the Telegram webhook"
+        type: boolean
+        default: false
 
 jobs:
   deploy:
@@ -52,6 +52,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --config wrangler.toml
       - name: Register Telegram webhook
+        if: ${{ inputs.register_webhook }}
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}

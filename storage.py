@@ -50,7 +50,11 @@ def merge_state(base, mine, theirs, key=""):
 class SupabaseStore:
     def __init__(self, url: str, key: str):
         self.url = url.rstrip("/") + "/rest/v1/emix_bot_state"
-        self.headers = {"apikey": key, "Authorization": f"Bearer {key}"}
+        # Supabase publishable/secret API keys are not JWTs and must not be sent as Bearer tokens.
+        # Legacy service_role keys are JWTs and still require the Authorization header.
+        self.headers = {"apikey": key}
+        if not key.startswith("sb_secret_"):
+            self.headers["Authorization"] = f"Bearer {key}"
         self.base = None
 
     async def _request(self, method: str, **kwargs):

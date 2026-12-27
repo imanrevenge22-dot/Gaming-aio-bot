@@ -1,0 +1,14 @@
+[project]
+name = "emix-vi-bot"
+version = "1.0.0"
+description = "Modern Python bot for EmiX.VI connected to the shared secure REST API."
+requires-python = ">=3.10"
+readme = "README.md"
+
+[project.optional-dependencies]
+telegram = ["python-telegram-bot>=21.0"]
+discord = ["discord.py>=2.4.0"]
+dotenv = ["python-dotenv>=1.0.1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,6 @@
+# Core bot client uses Python 3.11+ standard library only.
+# Optional Telegram adapter (recommended per EmiX.VI spec):
+# aiogram>=3.10
+# Optional alternative adapters:
+# python-telegram-bot>=21.0
+# discord.py>=2.4

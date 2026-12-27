@@ -73,9 +73,29 @@ jobs:
           set -euo pipefail
           test -n "$BOT_TOKEN"
           test -n "$TELEGRAM_WEBHOOK_SECRET"
-          response="$(curl --fail-with-body --silent --show-error --request POST \
+          # Diagnostics: report only whether the secret_token format is allowed, never its value.
+          if printf '%s' "$TELEGRAM_WEBHOOK_SECRET" | LC_ALL=C python3 -c 'import re,sys; sys.exit(0 if re.fullmatch(rb"[A-Za-z0-9_-]{1,256}", sys.stdin.buffer.read()) else 1)'; then
+            echo "secret_token format: valid"
+          else
+            echo "secret_token format: invalid"
+          fi
+          body="$(mktemp)"
+          status="$(curl --silent --show-error --output "$body" --write-out '%{http_code}' --request POST \
             "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
             --data-urlencode "url=https://emix-vi-bot.imanrevenge22.workers.dev/telegram/webhook" \
-            --data-urlencode "secret_token=${TELEGRAM_WEBHOOK_SECRET}")"
+            --data-urlencode "secret_token=${TELEGRAM_WEBHOOK_SECRET}")" || true
+          response="$(cat "$body")"
+          rm -f "$body"
+          safe="$(printf '%s' "$response" | python3 -c '
+          import os, re, sys
+          text = sys.stdin.read()
+          for name in ("BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET"):
+              for value in (os.environ[name], os.environ[name].strip()):
+                  if value:
+                      text = text.replace(value, "[redacted]")
+          print(re.sub(r"[0-9]{6,}:[A-Za-z0-9_-]+", "[redacted]", text))
+          ')"
+          echo "Telegram HTTP status: $status"
+          echo "Telegram response: $safe"
           echo "$response" | jq -e '.ok == true' >/dev/null
           echo "Telegram webhook registered successfully."
